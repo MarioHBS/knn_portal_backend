@@ -24,6 +24,15 @@ from src.models import (
 from src.models.user import UserFirestoreDTO
 from src.utils.auth_service import AuthService
 from src.utils.email_service import EmailService
+from src.utils.entity_keys import (
+    DuplicateEntityError,
+    IdCollisionError,
+    UniqueKey,
+    key_kind_for_collection,
+    make_unique_key,
+    normalize_value,
+    value_from_document,
+)
 from src.utils.logging import logger
 from src.utils.metrics_service import MetricsService
 
@@ -318,6 +327,70 @@ async def verify_existence(
             )
 
 
+MAX_ID_ATTEMPTS = 5
+
+_ENTITY_COLLECTIONS = {
+    EntityType.STUDENT: CollectionType.STUDENT.value,
+    EntityType.EMPLOYEE: CollectionType.EMPLOYEE.value,
+    EntityType.PARTNER: CollectionType.PARTNER.value,
+}
+
+_DUPLICATE_MESSAGES = {
+    "student_email": "Já existe um aluno com este e-mail neste tenant.",
+    "employee_email": "Já existe um funcionário com este e-mail neste tenant.",
+    "partner_cnpj": "Já existe um parceiro com este CNPJ neste tenant.",
+}
+
+
+def _duplicate_entity_error(kind: str) -> HTTPException:
+    """409 de duplicidade de negócio; a mensagem não repete e-mail nem CNPJ."""
+    return HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail={
+            "error": {
+                "code": "DUPLICATE_ENTITY",
+                "msg": _DUPLICATE_MESSAGES.get(kind, "Já existe uma entidade igual."),
+            }
+        },
+    )
+
+
+async def create_new_entity(
+    collection: CollectionType | str,
+    id_factory,
+    data: dict,
+    unique_keys: list[UniqueKey] | tuple[UniqueKey, ...] = (),
+) -> str:
+    """Cria uma entidade com ID novo, sem nunca sobrescrever outro documento.
+
+    A criação é atômica (`create_entity` falha se o ID ou a chave de negócio já
+    existirem). Colisão de ID gera outro ID, até `MAX_ID_ATTEMPTS` vezes;
+    duplicidade de e-mail/CNPJ vira 409 sem nova tentativa.
+
+    Returns:
+        O ID com o qual a entidade foi criada.
+    """
+    for attempt in range(1, MAX_ID_ATTEMPTS + 1):
+        entity_id = id_factory()
+        try:
+            await firestore_client.create_entity(collection, entity_id, data, unique_keys)
+            return entity_id
+        except IdCollisionError:
+            logger.warning(f"Colisão de ID em {collection} (tentativa {attempt})")
+        except DuplicateEntityError as exc:
+            raise _duplicate_entity_error(exc.kind) from exc
+
+    raise HTTPException(
+        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        detail={
+            "error": {
+                "code": "ID_GENERATION_FAILED",
+                "msg": "Não foi possível gerar um identificador livre. Tente novamente.",
+            }
+        },
+    )
+
+
 async def create_firebase_user(
     entity: EntityType,
     entity_name: str,
@@ -389,8 +462,8 @@ async def create_firebase_user(
         logger.error(
             f"Erro ao criar usuário no Firebase para {entity.value} {entity_id}: {str(e)}"
         )
-        # Reverter a criação do funcionário no Firestore
-        await firestore_client.delete_document(entity.value, entity_id)
+        # Reverter a criação no Firestore: documento da entidade e chaves de unicidade
+        await firestore_client.delete_entity(_ENTITY_COLLECTIONS[entity], entity_id)
         if user_record:
             auth_service.delete_user(user_record.uid)
         raise HTTPException(
@@ -513,6 +586,35 @@ async def update_entity(
         # Atualize metadado de atualização
         update_data["updated_at"] = datetime.now(UTC).isoformat()
 
+        # A chave de negócio (e-mail ou CNPJ) acompanha o documento: se o campo
+        # mudou, a chave antiga sai e a nova entra no mesmo batch.
+        kind = key_kind_for_collection(collection)
+        field = "cnpj" if kind == "partner_cnpj" else "email"
+        if kind and update_data.get(field):
+            if kind == "student_email":
+                # O e-mail do aluno mora em `contact.email` no documento.
+                update_data["contact.email"] = update_data.pop("email")
+            new_value = update_data.get("contact.email", update_data.get(field))
+            existing = await firestore_client.get_document(
+                collection.value, entity_id, tenant
+            )
+            old_value = value_from_document(collection, existing or {})
+            if normalize_value(kind, new_value) != normalize_value(kind, old_value or ""):
+                result = await firestore_client.update_entity(
+                    collection.value,
+                    entity_id,
+                    update_data,
+                    tenant_id=tenant,
+                    old_key=make_unique_key(kind, tenant, old_value)
+                    if old_value
+                    else None,
+                    new_key=make_unique_key(kind, tenant, new_value),
+                )
+                return EntityResponse(
+                    data=result,
+                    msg=f"{collection.value} {entity_id} atualizado com sucesso",
+                )
+
         # Atualiza o documento no Firestore
         result = await firestore_client.update_document(
             collection.value, entity_id, update_data, tenant_id=tenant
@@ -522,6 +624,10 @@ async def update_entity(
             data=result, msg=f"{collection.value} {entity_id} atualizado com sucesso"
         )
 
+    except HTTPException:
+        raise
+    except DuplicateEntityError as e:
+        raise _duplicate_entity_error(e.kind) from e
     except Exception as e:
         logger.error(f"Erro ao atualizar {collection.value} {entity_id}: {str(e)}")
         raise HTTPException(

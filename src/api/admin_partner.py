@@ -3,6 +3,7 @@ from pydantic_core import ValidationError
 
 from src.api.admin import (
     create_firebase_user,
+    create_new_entity,
     delete_firebase_user,
     update_entity,
     verify_existence,
@@ -26,6 +27,7 @@ from src.models.partner import (
     PartnerModel,
     PartnerUpdateDTO,
 )
+from src.utils.entity_keys import make_unique_key
 from src.utils.id_generators import IDGenerators
 from src.utils.logging import logger
 from src.utils.metrics_service import CrudOperation, MetricsService
@@ -50,31 +52,18 @@ async def create_partner(
         f"Recebida requisição para criar parceiro com dados: {create_data.model_dump()}"
     )
     try:
-        # 1. Gerar ID do parceiro
-        partner_id = IDGenerators.generate_partner_id(
-            create_data.trade_name,
-            create_data.cnpj,
-            str(create_data.category),
-        )
-        logger.debug(f"ID gerado do parceiro: {partner_id}")
-
-        # 2. Verificar se o parceiro já existe
-        await verify_existence(
-            CollectionType.PARTNER,
-            partner_id,
-            current_user.tenant,
-        )
-
         partner_dto = PartnerFirestoreDTO.from_create(
             create_data=create_data, tenant=current_user.tenant
         )
 
-        # 3. Cria Parceiro na coleção 'partners'
-        logger.info(f"Criando Parceiro no Firestore com ID: {partner_id}")
-        await firestore_client.create_document(
-            collection=CollectionType.PARTNER,
-            doc_id=partner_id,
-            data=partner_dto.model_dump(),
+        # 1. Cria o Parceiro na coleção 'partners' com ID novo. A criação é
+        # atômica: o CNPJ completo (por tenant) é a chave de unicidade, então
+        # filiais (CNPJs diferentes) coexistem e CNPJ repetido dá 409.
+        partner_id = await create_new_entity(
+            CollectionType.PARTNER,
+            IDGenerators.generate_partner_id,
+            partner_dto.model_dump(),
+            [make_unique_key("partner_cnpj", current_user.tenant, create_data.cnpj)],
         )
         logger.info(f"Parceiro criado com sucesso: {partner_id}")
 
@@ -82,7 +71,7 @@ async def create_partner(
         await create_firebase_user(
             entity=EntityType.PARTNER,
             entity_name=partner_dto.trade_name,
-            entity_email=partner_dto.email,
+            entity_email=create_data.email,
             entity_id=partner_id,
             tenant_id=partner_dto.tenant_id,
         )
@@ -97,6 +86,8 @@ async def create_partner(
             data=partner_dto.to_model(partner_id), msg="Parceiro criado com sucesso"
         )
 
+    except HTTPException:
+        raise
     except ValueError as e:
         logger.error(f"Erro de validação ao criar parceiro: {str(e)}")
         raise HTTPException(
@@ -340,8 +331,8 @@ async def delete_partner(
         # 2. Exclui usuário associado no Firebase Authentication e na coleção 'users' do Firestore
         await delete_firebase_user(EntityType.PARTNER, id, current_user.tenant)
 
-        # 3. Exclui o documento associado da coleção 'partners'
-        await firestore_client.delete_document(CollectionType.PARTNER.value, id)
+        # 3. Exclui o documento da coleção 'partners' e a chave de unicidade dele
+        await firestore_client.delete_entity(CollectionType.PARTNER, id)
 
         # 4. Atualizar contadores agregados na coleção 'metadata'
         await metrics_service_instance.update_metadata_on_crud(

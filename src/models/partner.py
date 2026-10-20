@@ -103,7 +103,7 @@ class PartnerModel(BaseModel):
     informações de contato, endereço, categoria e configurações.
     """
 
-    id: str = Field(..., description="ID único do parceiro no formato PTN_XXXXXXX_XXX")
+    id: str = Field(..., description="ID único do parceiro no formato PTN_ + 12 caracteres")
     trade_name: str = Field(
         ..., min_length=1, max_length=50, description="Nome comercial do parceiro"
     )
@@ -137,10 +137,10 @@ class PartnerModel(BaseModel):
     @classmethod
     def validate_partner_id(cls, v):
         """Valida formato do ID do parceiro."""
-        import re
+        from src.utils.id_generators import IDGenerators
 
-        if not re.match(r"^PTN_[A-Z0-9]{7}_[A-Z]{3}$", v):
-            raise ValueError("ID do parceiro deve seguir o formato PTN_XXXXXXX_XXX")
+        if not IDGenerators.validate_id_format(v, "partner"):
+            raise ValueError("ID do parceiro deve seguir o formato PTN_ + 12 caracteres")
         return v
 
     @field_validator("cnpj")
@@ -159,13 +159,13 @@ class PartnerModel(BaseModel):
         json_encoders = {datetime: lambda v: v.isoformat() if v else None}
         schema_extra = {
             "example": {
-                "id": "PTN_A1E8958_AUT",
+                "id": "PTN_7K3M9Q2XH4RB",
                 "trade_name": "Autoescola Escórcio",
                 "tenant_id": "knn-dev-tenant",
                 "benefits_count": 1,
                 "has_active_benefits": True,
                 "cnpj": "13.018.958/0001-51",
-                "logo_url": "https://firebasestorage.googleapis.com/v0/b/knn-benefits.firebasestorage.app/o/partners%2Flogos%2FPTN_A1E8958_AUT.png",
+                "logo_url": "https://firebasestorage.googleapis.com/v0/b/knn-benefits.firebasestorage.app/o/partners%2Flogos%2FPTN_7K3M9Q2XH4RB.png",
                 "address": {
                     "zip": "65040-003",
                     "street": "Rua das Flores, 123",

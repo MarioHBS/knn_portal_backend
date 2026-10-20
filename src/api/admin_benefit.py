@@ -3,6 +3,7 @@
 from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, status
 
 from src.api.admin import (
+    create_new_entity,
     verify_existence,
 )
 from src.auth import JWTPayload, validate_admin_role
@@ -41,14 +42,7 @@ async def create_benefit(
     partner_id = create_data.partner_id
     tenant_id = current_user.tenant
     try:
-        # 1. Gerar ID do benefício baseado em timestamp + iniciais do parceiro
-        benefit_id = IDGenerators.generate_benefit_id(
-            iniciais_parceiro=IDGenerators.extract_partner_initials_from_id(partner_id)
-            or "XX",
-            tipo_beneficio=create_data.type,
-        )
-
-        # 2. Verificar se o benefício já existe (pelo ID gerado)
+        # 1. O parceiro precisa existir no tenant do usuário
         await verify_existence(
             collection=CollectionType.PARTNER,
             entity_id=partner_id,
@@ -62,14 +56,13 @@ async def create_benefit(
         dump = benefit_dto.model_dump(mode="json")
         logger.debug(f"Benefício a ser persistido: {dump}")
 
-        # 3. Persistir no Firestore sob o documento do parceiro
-        await firestore_client.create_document(
-            collection=CollectionType.BENEFIT,
-            doc_id=benefit_id,
-            data=dump,
+        # 2. Persistir o benefício com ID novo (independente do ID do parceiro);
+        # a criação é atômica e nunca sobrescreve outro documento
+        benefit_id = await create_new_entity(
+            CollectionType.BENEFIT, IDGenerators.generate_benefit_id, dump
         )
 
-        # 4. Atualizar contadores agregados na coleção 'metadata' (benefits)
+        # 3. Atualizar contadores agregados na coleção 'metadata' (benefits)
         await metrics_service_instance.update_metadata_on_crud(
             CollectionType.BENEFIT, benefit_dto.tenant_id, operation=CrudOperation.ADD
         )
@@ -79,6 +72,8 @@ async def create_benefit(
             msg="Benefício criado com sucesso",
         )
 
+    except HTTPException:
+        raise
     except ValueError as e:
         logger.error(f"Erro de validação ao criar benefício: {str(e)}")
         raise HTTPException(

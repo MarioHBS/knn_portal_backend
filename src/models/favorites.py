@@ -75,8 +75,8 @@ class StudentPartnerFavorite(BaseModel):
         json_encoders = {datetime: lambda v: v.isoformat()}
         schema_extra = {
             "example": {
-                "student_id": "STD_ABC123",
-                "partner_id": "PTN789012",
+                "student_id": "STD_4D8FQ2M6V0ZC",
+                "partner_id": "PTN_7K3M9Q2XH4RB",
                 "favorited_at": "2024-01-15T10:30:00Z",
             }
         }
