@@ -1,160 +1,81 @@
-import unittest
+"""Testes do gerador de IDs opacos (stage 005, D-004 emendada).
 
-from src.models.partner import PartnerCategory
+O ID é prefixo + 12 caracteres aleatórios (base32 Crockford). Nenhum dado do
+cadastro entra nele; unicidade é garantida pelo banco, não pelo algoritmo.
+"""
+
+import re
+
+import pytest
+
 from src.utils.id_generators import IDGenerators
 
-
-class TestIDGenerators(unittest.TestCase):
-    """Testes unitários para os algoritmos de criação de IDs."""
-
-    def setUp(self):
-        """Configuração inicial para os testes."""
-        self.id_gen = IDGenerators()
-
-    def test_extract_initials_simple_name(self):
-        resultado = IDGenerators.extract_initials("João Silva")
-        self.assertEqual(resultado, "JS")
-
-    def test_extract_initials_multiple_names(self):
-        resultado = IDGenerators.extract_initials("Maria Eduarda Costa")
-        self.assertEqual(resultado, "MEC")
-
-    def test_extract_initials_single_name(self):
-        resultado = IDGenerators.extract_initials("João")
-        self.assertEqual(resultado, "J")
-
-    def test_extract_initials_name_with_spaces(self):
-        resultado = IDGenerators.extract_initials("  Ana   Paula  ")
-        self.assertEqual(resultado, "AP")
-
-    def test_extract_initials_name_with_special_characters(self):
-        resultado = IDGenerators.extract_initials("L'Oréal D. Souza")
-        self.assertEqual(resultado, "LDS")
-
-    def test_extract_initials_name_with_hyphen(self):
-        resultado = IDGenerators.extract_initials("Maria Clara-Silva")
-        self.assertEqual(resultado, "MCS")
-
-    def test_interleave_initials_digits_valid(self):
-        initials = "ABC"
-        digits = "1234"
-        resultado = IDGenerators.interleave_initials_digits(initials, digits, 7)
-        self.assertEqual(resultado, "A1B2C34")
-
-    def test_interleave_initials_digits_more_initials(self):
-        initials = "ABCD"
-        digits = "12"
-        resultado = IDGenerators.interleave_initials_digits(initials, digits, 6)
-        self.assertEqual(resultado, "A1B2CD")
-
-    def test_interleave_initials_digits_more_digits(self):
-        initials = "AB"
-        digits = "12345"
-        resultado = IDGenerators.interleave_initials_digits(initials, digits, 7)
-        self.assertEqual(resultado, "A1B2345")
-
-    def test_interleave_initials_digits_empty_digits(self):
-        initials = "ABC"
-        digits = ""
-        resultado = IDGenerators.interleave_initials_digits(initials, digits, 3)
-        self.assertEqual(resultado, "ABC")
-
-    def test_generate_employee_id_valid(self):
-        name = "João da Silva"
-        resultado = IDGenerators.generate_employee_id(
-            name=name, role="Analista", email="joao@teste.com"
-        )
-        self.assertTrue(resultado.startswith("EMP_"))
-        self.assertEqual(len(resultado), 15)
-
-    def test_generate_employee_id_short_name(self):
-        name = "Ana"
-        resultado = IDGenerators.generate_employee_id(
-            name=name, role="Gerente", zip_code="12345-678"
-        )
-        self.assertTrue(resultado.startswith("EMP_"))
-        self.assertEqual(len(resultado), 15)
-
-    def test_generate_partner_id_full_scenario(self):
-        trade_name = "Empresa Teste"
-        tax_id = "12345678901234"
-        category = PartnerCategory.TECNOLOGIA
-        resultado = IDGenerators.generate_partner_id(
-            trade_name=trade_name, tax_id=tax_id, category=category
-        )
-        self.assertTrue(resultado.startswith("PTN_"))
-        self.assertTrue(resultado.endswith("_TEC"))
-        self.assertEqual(len(resultado), 15)  # PTN_ + 8 caracteres + _TEC
-
-    def test_generate_partner_id_expected_1(self):
-        """Gera um ID de parceiro com um nome e CNPJ específicos."""
-        trade_name = "Tecno Soluções"
-        tax_id = "12345678901234"  # Base: 12345678
-        category = PartnerCategory.TECNOLOGIA
-        # Iniciais: TS, 5 dígitos do final da base (12345678): 45678
-        # Intercalado: T4S5678
-        expected = "PTN_T4S5678_TEC"
-        resultado = IDGenerators.generate_partner_id(
-            trade_name=trade_name, tax_id=tax_id, category=category
-        )
-        self.assertEqual(resultado, expected)
-
-    def test_generate_partner_id_expected_2(self):
-        trade_name = "Saúde e Bem Estar"
-        tax_id = "11222333444455"
-        category = PartnerCategory.SAUDE_BEM_ESTAR
-        resultado = IDGenerators.generate_partner_id(
-            trade_name=trade_name, tax_id=tax_id, category=category
-        )
-        self.assertEqual(resultado, "PTN_S2B3E33_SAU")
-
-    def test_generate_partner_id_expected_3(self):
-        trade_name = "Educação para Todos"
-        tax_id = "88777666555544"
-        category = PartnerCategory.EDUCACAO
-        resultado = IDGenerators.generate_partner_id(
-            trade_name=trade_name, tax_id=tax_id, category=category
-        )
-        self.assertEqual(resultado, "PTN_E7P6T66_EDU")
-
-    def test_generate_partner_id_short_name(self):
-        trade_name = "A"
-        tax_id = "55566777888899"
-        category = PartnerCategory.SAUDE_BEM_ESTAR
-        resultado = IDGenerators.generate_partner_id(
-            trade_name=trade_name, tax_id=tax_id, category=category
-        )
-        self.assertEqual(resultado, "PTN_A566777_SAU")
-
-    def test_generate_partner_id_short_documento(self):
-        trade_name = "Empresa Teste"
-        tax_id = "123"
-        category = PartnerCategory.TECNOLOGIA
-        with self.assertRaises(ValueError):
-            IDGenerators.generate_partner_id(
-                trade_name=trade_name, tax_id=tax_id, category=category
-            )
-
-    def test_generate_partner_id_invalid_documento_chars(self):
-        trade_name = "Empresa Teste"
-        tax_id = "1234567890123A"
-        category = PartnerCategory.TECNOLOGIA
-        with self.assertRaises(ValueError):
-            IDGenerators.generate_partner_id(
-                trade_name=trade_name, tax_id=tax_id, category=category
-            )
-
-    def test_generate_partner_id_all_categories(self):
-        trade_name = "Super Loja"
-        tax_id = "12345678000195"
-        for category_enum in PartnerCategory:
-            with self.subTest(category=category_enum.name):
-                partner_id = IDGenerators.generate_partner_id(
-                    trade_name=trade_name, tax_id=tax_id, category=category_enum
-                )
-                expected_suffix = IDGenerators.CATEGORY_CODES[category_enum]
-                self.assertTrue(partner_id.endswith(f"_{expected_suffix}"))
+CROCKFORD = set("0123456789ABCDEFGHJKMNPQRSTVWXYZ")
+PATTERNS = {
+    "student": (r"^STD_[0-9A-HJKMNP-TV-Z]{12}$", IDGenerators.generate_student_id),
+    "employee": (r"^EMP_[0-9A-HJKMNP-TV-Z]{12}$", IDGenerators.generate_employee_id),
+    "partner": (r"^PTN_[0-9A-HJKMNP-TV-Z]{12}$", IDGenerators.generate_partner_id),
+    "benefit": (r"^BNF_[0-9A-HJKMNP-TV-Z]{12}$", IDGenerators.generate_benefit_id),
+}
 
 
-if __name__ == "__main__":
-    unittest.main()
+@pytest.mark.parametrize("id_type", sorted(PATTERNS))
+def test_generated_id_matches_format(id_type):
+    pattern, generator = PATTERNS[id_type]
+    for _ in range(500):
+        generated = generator()
+        assert re.match(pattern, generated)
+        assert len(generated) == 16
+        assert set(generated.split("_", 1)[1]) <= CROCKFORD
+        assert IDGenerators.validate_id_format(generated, id_type)
+
+
+@pytest.mark.parametrize("id_type", sorted(PATTERNS))
+def test_generators_take_no_registration_data(id_type):
+    _, generator = PATTERNS[id_type]
+    with pytest.raises(TypeError):
+        generator("Ana Souza")
+
+
+def test_ids_do_not_repeat_for_identical_inputs():
+    """Irmãos e filiais que colidiam no esquema antigo agora recebem IDs distintos."""
+    generated = {IDGenerators.generate_student_id() for _ in range(5000)}
+    assert len(generated) == 5000
+
+
+def test_new_id_rejects_unknown_prefix():
+    with pytest.raises(ValueError):
+        IDGenerators.new_id("XXX")
+
+
+@pytest.mark.parametrize(
+    "legacy_id",
+    [
+        "STD_A3S21321_K1",
+        "EMP_A1B2C3D4_PR",
+        "PTN_A1E3018_AUT",
+        "BNF_TL_1A2B3_DC",
+    ],
+)
+def test_legacy_format_is_rejected(legacy_id):
+    prefix = {"STD": "student", "EMP": "employee", "PTN": "partner", "BNF": "benefit"}
+    assert not IDGenerators.validate_id_format(legacy_id, prefix[legacy_id[:3]])
+
+
+@pytest.mark.parametrize(
+    "invalid_id",
+    [
+        "",
+        "STD_",
+        "STD_ABCDEFGHIJKL",  # contém I, L (fora do alfabeto)
+        "STD_0123456789AB0",  # 13 caracteres
+        "std_0123456789AB",  # minúsculo
+        "PTN_0123456789AB",  # prefixo errado para o tipo pedido
+    ],
+)
+def test_invalid_ids_are_rejected(invalid_id):
+    assert not IDGenerators.validate_id_format(invalid_id, "student")
+
+
+def test_validate_rejects_unknown_type():
+    assert not IDGenerators.validate_id_format("STD_0123456789AB", "unknown")

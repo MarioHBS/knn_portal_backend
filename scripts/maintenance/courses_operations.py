@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 
 from src.db.firestore import firestore_client
-from src.utils.id_generators import IDGenerators
+from src.models.course import COURSE_CODES
 from src.utils.logging import logger
 
 # Adicionar o diretório raiz ao path para imports
@@ -90,14 +90,14 @@ class CoursesOperations:
             # Criar cursos baseados no IDGenerators
             courses_created = 0
 
-            for course_code, course_name in IDGenerators.CURSO_CODES.items():
+            for course_code, course_name in COURSE_CODES.items():
                 course_data = {
                     "code": course_code,
                     "name": course_name
                 }
 
                 # Gerar ID baseado na ordem
-                course_order = list(IDGenerators.CURSO_CODES.keys())
+                course_order = list(COURSE_CODES.keys())
                 course_index = course_order.index(course_code)
                 course_id = f"course_{course_index + 1:02d}"
 

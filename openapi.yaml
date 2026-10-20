@@ -399,7 +399,7 @@ components:
           title: Has Active Benefits
           type: boolean
         id:
-          description: ID único do parceiro no formato PTN_XXXXXXX_XXX
+          description: ID único do parceiro no formato PTN_ + 12 caracteres
           title: Id
           type: string
         logo_url:
@@ -567,7 +567,7 @@ components:
           title: Has Active Benefits
           type: boolean
         id:
-          description: ID único do parceiro no formato PTN_XXXXXXX_XXX
+          description: ID único do parceiro no formato PTN_ + 12 caracteres
           title: Id
           type: string
         logo_url:
@@ -1670,8 +1670,8 @@ paths:
         \ category: Filtro opcional por categoria de parceiro\n    force_refresh:\
         \ Se True, força atualização do cache\n    current_user: Dados do usuário\
         \ administrador autenticado\n\nReturns:\n    Lista de logos com informações\
-        \ detalhadas:\n    [\n        {\n            \"partner_id\": \"PTN_A1E3018_AUT\"\
-        ,\n            \"filename\": \"PTN_A1E3018_AUT.png\",\n            \"url\"\
+        \ detalhadas:\n    [\n        {\n            \"partner_id\": \"PTN_7K3M9Q2XH4RB\"\
+        ,\n            \"filename\": \"PTN_7K3M9Q2XH4RB.png\",\n            \"url\"\
         : \"https://...\",\n            \"category\": \"AUT\",\n            \"size\"\
         : 12345,\n            \"updated_at\": \"2025-01-15T10:30:00Z\"\n        }\n\
         \    ]\n\nRaises:\n    HTTPException: 401 se não autenticado, 403 se não for\
@@ -1814,9 +1814,9 @@ paths:
   /v1/logos/logos/{partner_id}:
     get:
       description: "Obtém o logo de um parceiro específico (apenas administradores).\n\
-        \nArgs:\n    partner_id: ID do parceiro (ex: \"PTN_A1E3018_AUT\")\n    current_user:\
+        \nArgs:\n    partner_id: ID do parceiro (ex: \"PTN_7K3M9Q2XH4RB\")\n    current_user:\
         \ Dados do usuário administrador autenticado\n\nReturns:\n    Informações\
-        \ do logo do parceiro:\n    {\n        \"partner_id\": \"PTN_A1E3018_AUT\"\
+        \ do logo do parceiro:\n    {\n        \"partner_id\": \"PTN_7K3M9Q2XH4RB\"\
         ,\n        \"url\": \"https://...\",\n        \"found\": true\n    }\n\nRaises:\n\
         \    HTTPException: 401 se não autenticado, 403 se não for admin, 404 se logo\
         \ não encontrado"
@@ -2323,7 +2323,7 @@ paths:
         \nArgs:\n    max_age_hours: Idade máxima em horas para considerar o logo atualizado\n\
         \    current_user: Dados do usuário administrador autenticado\n\nReturns:\n\
         \    Lista de parceiros com logos desatualizados:\n    {\n        \"outdated_partners\"\
-        : [\"PTN_A1E3018_AUT\", \"PTN_B2F4019_EDU\"],\n        \"total_outdated\"\
+        : [\"PTN_7K3M9Q2XH4RB\", \"PTN_Q8W2E5R7T9YA\"],\n        \"total_outdated\"\
         : 2,\n        \"max_age_hours\": 24,\n        \"checked_at\": \"2025-01-15T10:30:00Z\"\
         \n    }\n\nRaises:\n    HTTPException: 401 se não autenticado, 403 se não\
         \ for admin, 500 em caso de erro"
@@ -2364,7 +2364,7 @@ paths:
       description: "Sincroniza a URL do logo de um parceiro específico (apenas administradores).\n\
         \nArgs:\n    partner_id: ID do parceiro a ser sincronizado\n    current_user:\
         \ Dados do usuário administrador autenticado\n\nReturns:\n    Resultado da\
-        \ sincronização:\n    {\n        \"partner_id\": \"PTN_A1E3018_AUT\",\n  \
+        \ sincronização:\n    {\n        \"partner_id\": \"PTN_7K3M9Q2XH4RB\",\n  \
         \      \"updated\": true,\n        \"logo_url\": \"https://...\",\n      \
         \  \"previous_url\": \"https://...\",\n        \"timestamp\": \"2025-01-15T10:30:00Z\"\
         \n    }\n\nRaises:\n    HTTPException: 401 se não autenticado, 403 se não\
@@ -2437,7 +2437,7 @@ paths:
 
         - Dimensões: 100x100 até 2000x2000 pixels
 
-        - Nomenclatura: PTN_{partner_id}_{category}.{ext}'
+        - Nomenclatura: {partner_id}.{ext}'
       operationId: upload_partner_logo_v1_sync_sync_upload_post
       requestBody:
         content:

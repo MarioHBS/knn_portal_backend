@@ -302,7 +302,7 @@ class LogosService:
         Obtém URL do logo de um parceiro específico.
 
         Args:
-            partner_id: ID do parceiro (ex: "PTN_A1E3018_AUT")
+            partner_id: ID do parceiro (ex: "PTN_7K3M9Q2XH4RB")
             force_refresh: Se True, força regeneração da URL
             use_placeholder: Se True, retorna placeholder quando logo não encontrado
 

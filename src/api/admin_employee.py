@@ -5,6 +5,7 @@ from pydantic_core import ValidationError
 
 from src.api.admin import (
     create_firebase_user,
+    create_new_entity,
     delete_firebase_user,
     verify_existence,
 )
@@ -23,6 +24,7 @@ from src.models.employee import (
     EmployeeUpdateDTO,
 )
 from src.models.pagination import PaginatedResponse
+from src.utils.entity_keys import make_unique_key
 from src.utils.id_generators import IDGenerators
 from src.utils.logging import logger
 from src.utils.metrics_service import CrudOperation, MetricsService
@@ -47,35 +49,19 @@ async def create_employee(
         f"Recebida requisição para criar funcionário com dados: {employee_data.model_dump()}"
     )
     try:
-        # 1. Gerar ID do funcionário
-        generated_id = IDGenerators.generate_employee_id(
-            employee_data.name,
-            employee_data.role,
-            employee_data.zip,
-            employee_data.phone,
-            employee_data.email,
-        )
-        logger.debug(f"ID de funcionário gerado: {generated_id}")
-
-        # 2. Verificar se o funcionário já existe (pelo ID gerado ou e-mail)
-        # Passamos should_exist=False para garantir que NÃO exista (evitar duplicatas)
-        await verify_existence(
-            collection=CollectionType.EMPLOYEE,
-            entity_id=generated_id,
-            user_tenant=current_user.tenant,
-            should_exist=False,
-        )
-
         employee_dto = EmployeeFirestoreDTO.from_create(
             create_data=employee_data, tenant=current_user.tenant
         )
 
-        # 3. Criar funcionário no Firestore
-        logger.info(f"Criando funcionário no Firestore com ID: {generated_id}")
-        result = await firestore_client.create_document(
-            CollectionType.EMPLOYEE, doc_id=generated_id, data=employee_dto.model_dump()
+        # 1. Criar funcionário no Firestore com ID novo. A criação é atômica: o
+        # e-mail (por tenant) é a chave de unicidade (409 se já existe).
+        generated_id = await create_new_entity(
+            CollectionType.EMPLOYEE,
+            IDGenerators.generate_employee_id,
+            employee_dto.model_dump(),
+            [make_unique_key("employee_email", current_user.tenant, employee_data.email)],
         )
-        logger.info(f"Funcionário criado com sucesso no Firestore: {result}")
+        logger.info(f"Funcionário criado com sucesso no Firestore: {generated_id}")
 
         await create_firebase_user(
             entity=EntityType.EMPLOYEE,
@@ -94,6 +80,8 @@ async def create_employee(
             msg="Funcionário criado com sucesso",
         )
 
+    except HTTPException:
+        raise
     except ValueError as e:
         logger.error(f"Erro de validação ao criar funcionário: {str(e)}")
         raise HTTPException(
@@ -316,8 +304,8 @@ async def delete_employee(
         # 2. Exclui o usuário associado no Firebase Authentication e na coleção 'users' do Firestore
         await delete_firebase_user(CollectionType.EMPLOYEE, id, current_user.tenant)
 
-        # 3. Exclui o documento associado da coleção 'employees'
-        await firestore_client.delete_document(CollectionType.EMPLOYEE, id)
+        # 3. Exclui o documento da coleção 'employees' e a chave de unicidade dele
+        await firestore_client.delete_entity(CollectionType.EMPLOYEE, id)
 
         # 4. Atualiza os contadores agregados na coleção 'metadata'
         await metrics_service_instance.update_metadata_on_crud(

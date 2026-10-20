@@ -70,7 +70,7 @@ class StudentFirestoreDTO(BaseModel):
 
     Esta estrutura espelha os documentos exportados em
     data/firestore_export/firestore_students.json.
-    O ID do documento (ex.: "STD_I0L0M0O9_S1") é gerenciado externamente
+    O ID do documento (ex.: "STD_4D8FQ2M6V0ZC") é gerenciado externamente
     como doc_id no Firestore.
     """
 

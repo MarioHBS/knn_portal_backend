@@ -112,18 +112,22 @@ const response = await fetch('/api/v1/students', {
 });
 
 const estudante = await response.json();
-console.log('ID gerado:', estudante.id); // Ex: STD_J6S7S899_K1
+console.log('ID gerado:', estudante.id); // Ex: STD_4D8FQ2M6V0ZC
 ```
 
 ## 📊 Formatos de ID Gerados
 
-O Backend gera automaticamente IDs no seguinte formato:
+O Backend gera automaticamente IDs opacos no seguinte formato:
 
 | Tipo | Formato | Exemplo |
 |------|---------|----------|
-| **Estudante** | `STD_<codigo>_<sufixo>` | `STD_J6S7S899_K1` |
-| **Funcionário** | `EMP_<codigo>_<sufixo>` | `EMP_C2E22555_PR` |
-| **Parceiro** | `PTN_<codigo>_<sufixo>` | `PTN_T4S5678_TEC` |
+| **Estudante** | `STD_` + 12 caracteres | `STD_4D8FQ2M6V0ZC` |
+| **Funcionário** | `EMP_` + 12 caracteres | `EMP_5N7P2K9WC3XD` |
+| **Parceiro** | `PTN_` + 12 caracteres | `PTN_7K3M9Q2XH4RB` |
+| **Benefício** | `BNF_` + 12 caracteres | `BNF_2H6V8T4QJ9MK` |
+
+Os 12 caracteres são aleatórios (alfabeto base32 de Crockford). O ID é opaco e imutável: nenhum dado do cadastro
+(nome, CEP, curso, cargo, categoria) faz parte dele.
 
 > **Nota:** O Frontend não precisa entender como esses IDs são gerados, apenas consumi-los.
 

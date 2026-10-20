@@ -5,13 +5,13 @@ Este módulo fornece funcionalidades para upload seguro de logos com validação
 de formato, nomenclatura e integração com Firebase Storage.
 """
 
-import re
 from io import BytesIO
 
 from fastapi import HTTPException, UploadFile
 from PIL import Image
 
 from src.db.storage import get_bucket
+from src.utils.id_generators import IDGenerators
 from src.utils.logging import logger
 
 
@@ -40,7 +40,11 @@ class UploadService:
         self.max_dimensions = (2000, 2000)  # Máximo 2000x2000 pixels
 
     async def upload_partner_logo(
-        self, file: UploadFile, partner_id: str, category: str, overwrite: bool = False
+        self,
+        file: UploadFile,
+        partner_id: str,
+        category: str | None = None,
+        overwrite: bool = False,
     ) -> dict[str, str]:
         """
         Faz upload de logo de parceiro com validação completa.
@@ -48,7 +52,7 @@ class UploadService:
         Args:
             file: Arquivo de upload
             partner_id: ID do parceiro
-            category: Categoria do parceiro (EDU, SAU, etc.)
+            category: Obsoleto; só vira metadado do objeto, não entra no nome
             overwrite: Se deve sobrescrever arquivo existente
 
         Returns:
@@ -82,6 +86,8 @@ class UploadService:
             # Fazer upload
             blob_name = f"partners/logos/{filename}"
             blob = self.bucket.blob(blob_name)
+            if category:
+                blob.metadata = {"category": category.upper()}
 
             # Upload do arquivo
             blob.upload_from_string(processed_content, content_type=file.content_type)
@@ -217,36 +223,23 @@ class UploadService:
 
         Args:
             partner_id: ID do parceiro
-            category: Categoria do parceiro
+            category: Obsoleto; não faz parte do nome do arquivo
             original_filename: Nome original do arquivo
 
         Returns:
-            Nome padronizado do arquivo
+            Nome padronizado do arquivo (`{partner_id}.{ext}`)
 
         Raises:
             HTTPException: Se dados inválidos
         """
-        # Validar partner_id
-        if not re.match(r"^[A-Z0-9_]+$", partner_id):
+        # Validar partner_id: o nome do arquivo é o próprio ID do parceiro
+        if not IDGenerators.validate_id_format(partner_id, "partner"):
             raise HTTPException(
                 status_code=400,
                 detail={
                     "error": {
                         "code": "INVALID_PARTNER_ID",
-                        "msg": "Partner ID deve conter apenas letras maiúsculas, números e underscore",
-                    }
-                },
-            )
-
-        # Validar categoria
-        valid_categories = {"EDU", "SAU", "ALI", "TUR", "SER", "PAP", "OUT"}
-        if category.upper() not in valid_categories:
-            raise HTTPException(
-                status_code=400,
-                detail={
-                    "error": {
-                        "code": "INVALID_CATEGORY",
-                        "msg": f"Categoria inválida. Use: {', '.join(valid_categories)}",
+                        "msg": "Partner ID deve estar no formato PTN_ + 12 caracteres",
                     }
                 },
             )
@@ -254,8 +247,9 @@ class UploadService:
         # Obter extensão
         file_ext = original_filename.lower().split(".")[-1]
 
-        # Gerar nome padronizado: PTN_{partner_id}_{category}.{ext}
-        return f"PTN_{partner_id}_{category.upper()}.{file_ext}"
+        # Nome padronizado: {partner_id}.{ext}. A categoria não entra no nome
+        # (parâmetro obsoleto, mantido só por compatibilidade da API).
+        return f"{partner_id}.{file_ext}"
 
     async def _file_exists(self, filename: str) -> bool:
         """
@@ -331,32 +325,29 @@ class UploadService:
             logger.warning(f"Erro ao processar imagem, usando original: {e}")
             return content
 
-    # TODO: melhorar a lógica da exclusão, nome de arquivo errada
     async def delete_partner_logo(
-        self, partner_id: str, category: str
+        self, partner_id: str, category: str | None = None
     ) -> dict[str, str]:
         """
         Remove logo de parceiro do storage.
 
         Args:
             partner_id: ID do parceiro
-            category: Categoria do parceiro
+            category: Obsoleto; ignorado
 
         Returns:
             Dict com resultado da operação
         """
         try:
             # Gerar nome do arquivo
-            filename = (
-                f"PTN_{partner_id}_{category.upper()}.png"  # Assumir PNG como padrão
-            )
+            filename = f"{partner_id}.png"  # Assumir PNG como padrão
 
             # Tentar diferentes extensões
             extensions = ["png", "jpg", "jpeg", "webp", "svg"]
             deleted = False
 
             for ext in extensions:
-                test_filename = f"PTN_{partner_id}_{category.upper()}.{ext}"
+                test_filename = f"{partner_id}.{ext}"
                 blob_name = f"partners/logos/{test_filename}"
                 blob = self.bucket.blob(blob_name)
 

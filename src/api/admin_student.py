@@ -3,6 +3,7 @@ from pydantic import ValidationError
 
 from src.api.admin import (
     create_firebase_user,
+    create_new_entity,
     delete_firebase_user,
     update_entity,
     verify_existence,
@@ -17,6 +18,7 @@ from src.models.student import (
     StudentModel,
     StudentUpdateDTO,
 )
+from src.utils.entity_keys import make_unique_key
 from src.utils.id_generators import IDGenerators
 from src.utils.logging import logger
 from src.utils.metrics_service import CrudOperation, MetricsService
@@ -42,33 +44,18 @@ async def create_student(
     Cria um novo Aluno.
     """
     try:
-        # 1. Gerar ID do aluno
-        student_id = IDGenerators.generate_student_id(
-            name=student_data.name,
-            course=student_data.book,  # Assumindo que 'book' é o curso
-            zip_code=student_data.zip or "",
-            phone=student_data.student_phone or "",
-            email=student_data.email,
-        )
-        logger.debug(f"ID do aluno gerado: {student_id}")
-
-        # 2. Verificar se o estudante já existe (pelo ID gerado ou e-mail)
-        verify_existence(
-            collection=CollectionType.STUDENT,
-            entity_id=student_id,
-            user_tenant=current_user.tenant,
-        )
-
         student_dto = StudentFirestoreDTO.from_create(
             create_data=student_data, tenant=current_user.tenant
         )
 
-        # 3. Cria Aluno na coleção 'students'
-        logger.info(f"Criando Aluno no Firestore com ID: {student_id}")
-        await firestore_client.create_document(
-            collection=CollectionType.STUDENT,
-            doc_id=student_id,
-            data=student_dto.model_dump(),
+        # 1. Cria o Aluno na coleção 'students' com ID novo. A criação é atômica:
+        # o e-mail (por tenant) é a chave de unicidade e um ID repetido nunca
+        # sobrescreve outro documento (409 se o e-mail já existe).
+        student_id = await create_new_entity(
+            CollectionType.STUDENT,
+            IDGenerators.generate_student_id,
+            student_dto.model_dump(),
+            [make_unique_key("student_email", current_user.tenant, student_data.email)],
         )
         logger.info(f"Aluno criado com sucesso no Firestore: {student_id}")
 
@@ -94,6 +81,8 @@ async def create_student(
             data=student_dto.to_model(student_id), msg="Estudante criado com sucesso"
         )
 
+    except HTTPException:
+        raise
     except ValueError as e:
         logger.error(f"Erro de validação ao criar aluno: {str(e)}")
         raise HTTPException(
@@ -314,8 +303,8 @@ async def delete_student(
         # 2. Exclui usuário associado no Firebase Authentication e na coleção 'users' do Firestore
         await delete_firebase_user(EntityType.STUDENT, id, current_user.tenant)
 
-        # 3. Exclui o documento associado da coleção 'students'
-        await firestore_client.delete_document(CollectionType.STUDENT.value, id)
+        # 3. Exclui o documento da coleção 'students' e a chave de unicidade dele
+        await firestore_client.delete_entity(CollectionType.STUDENT, id)
 
         # 4. Atualizar contadores agregados na coleção 'metadata'
         await metrics_service_instance.update_metadata_on_crud(

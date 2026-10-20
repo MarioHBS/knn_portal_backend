@@ -7,12 +7,12 @@ from typing import Generic, TypeVar
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from src.models.course import COURSE_CODES
 from src.models.favorites import (
     FavoriteRequest,
     FavoriteResponse,
     StudentPartnerFavorite,
 )
-from src.utils.id_generators import IDGenerators
 
 from .benefit import (
     BenefitAudienceOPTIONS,
@@ -89,11 +89,11 @@ class ErrorResponse(BaseModel):
 
 
 # Modelos de entidades
-# Cursos disponíveis - Map simples baseado no IDGenerators
+# Cursos disponíveis - Map simples baseado em COURSE_CODES
 # Não precisa de classe própria pois não haverá modificações administrativas
 COURSES_MAP = {
     course_name: {"code": course_code, "name": course_name}
-    for course_name, course_code in IDGenerators.CURSO_CODES.items()
+    for course_name, course_code in COURSE_CODES.items()
 }
 
 

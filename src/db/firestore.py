@@ -6,6 +6,7 @@ import asyncio
 import json
 from typing import Any
 
+from google.api_core.exceptions import AlreadyExists
 from google.auth import default
 from google.cloud.firestore import Client
 from google.oauth2 import service_account
@@ -19,6 +20,14 @@ from src.config import (
 )
 from src.models import CollectionType
 from src.utils import logger
+from src.utils.entity_keys import (
+    UNIQUE_KEYS_COLLECTION,
+    DuplicateEntityError,
+    IdCollisionError,
+    UniqueKey,
+    unique_key_document,
+    unique_keys_for_document,
+)
 
 # Inicializar múltiplos bancos Firestore
 db = None
@@ -145,6 +154,38 @@ def fs_doc(col: str, id: str, tenant: str):
 
 def fs_query(col: str, tenant: str):
     return db.collection(col).where("tenant_id", "==", tenant)
+
+
+def create_entity_sync(
+    database: Any,
+    name: str,
+    doc_id: str,
+    data: dict[str, Any],
+    unique_keys: list[UniqueKey] | tuple[UniqueKey, ...] = (),
+) -> None:
+    """Cria a entidade e suas chaves de unicidade num único `WriteBatch`.
+
+    Usa `batch.create`, que falha se qualquer documento já existir (nunca `set`).
+    Também usada pelos scripts de migração, para terem o mesmo comportamento da API.
+
+    Raises:
+        IdCollisionError: o ID já pertence a outro documento da coleção.
+        DuplicateEntityError: o ID está livre, mas a chave de negócio já existe.
+    """
+    tenant_id = data.get("tenant_id")
+    entity_ref = database.collection(name).document(doc_id)
+    batch = database.batch()
+    batch.create(entity_ref, data)
+    for key in unique_keys:
+        key_ref = database.collection(UNIQUE_KEYS_COLLECTION).document(key.doc_id)
+        batch.create(key_ref, unique_key_document(key, tenant_id, name, doc_id))
+    try:
+        batch.commit()
+    except AlreadyExists as exc:
+        if entity_ref.get().exists:
+            raise IdCollisionError(f"{name}/{doc_id}") from exc
+        kind = unique_keys[0].kind if unique_keys else name
+        raise DuplicateEntityError(kind) from exc
 
 
 class FirestoreClient:
@@ -317,6 +358,110 @@ class FirestoreClient:
         except Exception as e:
             logger.error(f"Erro ao criar documento {collection}/{doc_id}: {str(e)}")
             raise Exception(f"Erro ao criar documento {collection}/{doc_id}") from e
+
+    @staticmethod
+    async def create_entity(
+        collection: Any,
+        doc_id: str,
+        data: dict[str, Any],
+        unique_keys: list[UniqueKey] | tuple[UniqueKey, ...] = (),
+    ) -> None:
+        """Cria a entidade e suas chaves de unicidade de forma atômica.
+
+        Usa `WriteBatch.create`, que falha se qualquer documento já existir, e
+        nunca `set`: um ID repetido jamais sobrescreve outro documento.
+
+        Raises:
+            IdCollisionError: o ID já pertence a outro documento da coleção.
+            DuplicateEntityError: o ID está livre, mas a chave de negócio
+                (e-mail ou CNPJ) já existe no tenant.
+        """
+        if not db:
+            logger.error("Firestore não inicializado")
+            raise Exception("Firestore não inicializado")
+
+        name = str(getattr(collection, "value", collection))
+
+        await asyncio.to_thread(create_entity_sync, db, name, doc_id, data, unique_keys)
+        logger.info(f"Entidade {name}/{doc_id} criada com sucesso.")
+
+    @staticmethod
+    async def update_entity(
+        collection: Any,
+        doc_id: str,
+        data: dict[str, Any],
+        *,
+        tenant_id: str,
+        old_key: UniqueKey | None = None,
+        new_key: UniqueKey | None = None,
+    ) -> dict[str, Any]:
+        """Atualiza a entidade movendo a chave de unicidade no mesmo batch.
+
+        Raises:
+            DuplicateEntityError: a nova chave de negócio já existe no tenant.
+        """
+        if not db:
+            logger.error("Firestore não inicializado")
+            raise Exception("Firestore não inicializado")
+
+        name = str(getattr(collection, "value", collection))
+
+        def _commit() -> None:
+            entity_ref = db.collection(name).document(doc_id)
+            keys = db.collection(UNIQUE_KEYS_COLLECTION)
+            batch = db.batch()
+            if new_key is not None:
+                batch.create(
+                    keys.document(new_key.doc_id),
+                    unique_key_document(new_key, tenant_id, name, doc_id),
+                )
+            if old_key is not None and old_key != new_key:
+                old_ref = keys.document(old_key.doc_id)
+                old_snapshot = old_ref.get()
+                if (
+                    old_snapshot.exists
+                    and (old_snapshot.to_dict() or {}).get("entity_id") == doc_id
+                ):
+                    batch.delete(old_ref)
+            batch.update(entity_ref, data)
+            try:
+                batch.commit()
+            except AlreadyExists as exc:
+                raise DuplicateEntityError(new_key.kind if new_key else name) from exc
+
+        await asyncio.to_thread(_commit)
+        logger.info(f"Entidade {name}/{doc_id} atualizada com sucesso.")
+        return {**data, "id": doc_id}
+
+    @staticmethod
+    async def delete_entity(collection: Any, doc_id: str) -> None:
+        """Exclui a entidade e as chaves de unicidade que pertencem a ela."""
+        if not db:
+            logger.error("Firestore não inicializado")
+            raise Exception("Firestore não inicializado")
+
+        name = str(getattr(collection, "value", collection))
+
+        def _commit() -> None:
+            entity_ref = db.collection(name).document(doc_id)
+            snapshot = entity_ref.get()
+            batch = db.batch()
+            if snapshot.exists:
+                for key in unique_keys_for_document(name, snapshot.to_dict() or {}):
+                    key_ref = db.collection(UNIQUE_KEYS_COLLECTION).document(key.doc_id)
+                    key_snapshot = key_ref.get()
+                    # Só apaga a chave se ela pertence a esta entidade: documentos
+                    # antigos podem partilhar e-mail com outra entidade dona da chave.
+                    if (
+                        key_snapshot.exists
+                        and (key_snapshot.to_dict() or {}).get("entity_id") == doc_id
+                    ):
+                        batch.delete(key_ref)
+            batch.delete(entity_ref)
+            batch.commit()
+
+        await asyncio.to_thread(_commit)
+        logger.info(f"Entidade {name}/{doc_id} excluída com sucesso.")
 
     @staticmethod
     async def update_document(

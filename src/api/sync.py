@@ -112,7 +112,7 @@ async def sync_partner_logo(
     Returns:
         Resultado da sincronização:
         {
-            "partner_id": "PTN_A1E3018_AUT",
+            "partner_id": "PTN_7K3M9Q2XH4RB",
             "updated": true,
             "logo_url": "https://...",
             "previous_url": "https://...",
@@ -185,7 +185,7 @@ async def check_outdated_logos(
     Returns:
         Lista de parceiros com logos desatualizados:
         {
-            "outdated_partners": ["PTN_A1E3018_AUT", "PTN_B2F4019_EDU"],
+            "outdated_partners": ["PTN_7K3M9Q2XH4RB", "PTN_Q8W2E5R7T9YA"],
             "total_outdated": 2,
             "max_age_hours": 24,
             "checked_at": "2025-01-15T10:30:00Z"
@@ -274,7 +274,9 @@ async def get_sync_status(
 @router.post("/upload", summary="Upload de logo de parceiro")
 async def upload_partner_logo(
     partner_id: str = Form(..., description="ID do parceiro"),
-    category: str = Form(..., description="Categoria do parceiro (EDU, SAU, etc.)"),
+    category: str | None = Form(
+        None, description="Obsoleto: a categoria não faz parte do nome do arquivo"
+    ),
     overwrite: bool = Form(False, description="Sobrescrever arquivo existente"),
     file: UploadFile = File(..., description="Arquivo de logo"),
     current_user: dict = Depends(validate_admin_role),
@@ -288,7 +290,7 @@ async def upload_partner_logo(
     - Formato: PNG, JPG, JPEG, WEBP, SVG
     - Tamanho máximo: 5MB
     - Dimensões: 100x100 até 2000x2000 pixels
-    - Nomenclatura: PTN_{partner_id}_{category}.{ext}
+    - Nomenclatura: {partner_id}.{ext}
     """
     try:
         logger.info(
