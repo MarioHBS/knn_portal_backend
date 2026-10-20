@@ -53,7 +53,7 @@ POST /students
 **Response (201):**
 ```json
 {
-  "id": "STD_J6S7S899_K1",
+  "id": "STD_4D8FQ2M6V0ZC",
   "nome": "João Silva Santos",
   "email": "joao.santos@email.com",
   "telefone": "(11) 99999-9999",
@@ -76,7 +76,7 @@ GET /students?page=1&limit=20
 {
   "data": [
     {
-      "id": "STD_J6S7S899_K1",
+      "id": "STD_4D8FQ2M6V0ZC",
       "nome": "João Silva Santos",
       "email": "joao.santos@email.com",
       "curso": "Engenharia de Software"
@@ -99,7 +99,7 @@ GET /students/{id}
 **Response (200):**
 ```json
 {
-  "id": "STD_J6S7S899_K1",
+  "id": "STD_4D8FQ2M6V0ZC",
   "nome": "João Silva Santos",
   "email": "joao.santos@email.com",
   "telefone": "(11) 99999-9999",
@@ -134,7 +134,7 @@ POST /employees
 **Response (201):**
 ```json
 {
-  "id": "EMP_C2E22555_PR",
+  "id": "EMP_5N7P2K9WC3XD",
   "nome": "Carlos Eduardo Silva",
   "email": "carlos.silva@escola.edu.br",
   "telefone": "(11) 88888-8888",
@@ -172,7 +172,7 @@ POST /partners
 **Response (201):**
 ```json
 {
-  "id": "PTN_T4S5678_TEC",
+  "id": "PTN_7K3M9Q2XH4RB",
   "nome_comercial": "Tech Solutions LTDA",
   "cnpj": "12.345.678/0001-90",
   "categoria": "Tecnologia",
@@ -386,7 +386,14 @@ GET /partners?categoria=Tecnologia
 
 ## Observações Importantes
 
-1. **IDs são gerados automaticamente** pelo Backend - não envie no request
+1. **IDs são gerados automaticamente** pelo Backend - não envie no request. O ID é **opaco e imutável**:
+   prefixo da entidade (`STD_`, `EMP_`, `PTN_` ou `BNF_`) mais 12 caracteres aleatórios
+   (exemplo `STD_4D8FQ2M6V0ZC`). Não tente interpretar, montar nem validar o ID no Frontend:
+   curso, cargo, categoria e dados pessoais vêm nos campos do cadastro, nunca no ID.
+   - **Duplicidade:** criar aluno ou funcionário com um e-mail já cadastrado no tenant, ou parceiro com um
+     CNPJ já cadastrado, devolve `409` com `{"error": {"code": "DUPLICATE_ENTITY", ...}}`.
+   - **Logos:** o arquivo de logo de um parceiro se chama `<partner_id>.<ext>`; o parâmetro
+     `category` do upload é obsoleto e não faz parte do nome.
 2. **Todos os endpoints protegidos requerem** `Authorization: Bearer <firebase_id_token>`
 3. **O tenant vem da claim `tenant`** do Firebase ID token; não envie `X-Tenant-ID` como requisito
 4. **Respeite os rate limits** para evitar bloqueios
