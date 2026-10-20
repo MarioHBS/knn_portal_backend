@@ -6,6 +6,29 @@ from datetime import datetime
 
 from pydantic import BaseModel, Field
 
+# Enumeração de cursos (nome -> código). Não faz parte de nenhum ID: o código do
+# curso é só um campo do cadastro e da coleção `courses`.
+COURSE_CODES = {
+    "KIDS 1": "K1",
+    "KIDS 2": "K2",
+    "KIDS 3": "K3",
+    "SEEDS 1": "S1",
+    "SEEDS 2": "S2",
+    "SEEDS 3": "S3",
+    "TEENS 1": "T1",
+    "TEENS 2": "T2",
+    "TEENS 3": "T3",
+    "TWEENS 1": "TW1",
+    "TWEENS 2": "TW2",
+    "TWEENS 3": "TW3",
+    "KEEP_TALKING 1": "KT1",
+    "KEEP_TALKING 2": "KT2",
+    "KEEP_TALKING 3": "KT3",
+    "ADVANCED 1": "A1",
+    "ADVANCED 2": "A2",
+    "KINDER": "KD",
+}
+
 
 class CourseDTO(BaseModel):
     """ """

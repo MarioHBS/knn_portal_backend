@@ -5,7 +5,7 @@ from datetime import datetime
 
 from src.db.firestore import firestore_client
 from src.models import Course
-from src.utils.id_generators import IDGenerators
+from src.models.course import COURSE_CODES
 from src.utils.logging import logger
 
 
@@ -16,11 +16,11 @@ async def populate_courses():
 
         logger.info("Iniciando população de cursos na base de dados")
 
-        # Criar cursos baseados no mapeamento CURSO_CODES
+        # Criar cursos baseados no mapeamento COURSE_CODES
         courses_created = 0
         courses_updated = 0
 
-        for course_name, course_code in IDGenerators.CURSO_CODES.items():
+        for course_name, course_code in COURSE_CODES.items():
             try:
                 # Verificar se o curso já existe
                 existing_result = await firestore_client.query_documents(

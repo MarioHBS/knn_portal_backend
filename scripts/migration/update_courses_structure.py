@@ -2,13 +2,13 @@
 
 Modifica os cursos existentes para:
 1. Manter apenas os campos 'code' e 'name'
-2. Alterar IDs para ordenação por nível conforme id_generators.py
+2. Alterar IDs para ordenação por nível conforme COURSE_CODES (src/models/course.py)
 """
 
 import asyncio
 
 from src.db.firestore import firestore_client
-from src.utils.id_generators import IDGenerators
+from src.models.course import COURSE_CODES
 from src.utils.logging import logger
 
 
@@ -29,8 +29,8 @@ async def update_courses_structure():
             logger.warning("Nenhum curso encontrado para atualizar")
             return
 
-        # Criar mapeamento de ordem dos cursos baseado no id_generators.py
-        course_order = list(IDGenerators.CURSO_CODES.keys())
+        # Criar mapeamento de ordem dos cursos baseado em COURSE_CODES
+        course_order = list(COURSE_CODES.keys())
 
         courses_updated = 0
         courses_deleted = 0
@@ -51,7 +51,7 @@ async def update_courses_structure():
         # Criar novos cursos com IDs ordenados
         for index, course_name in enumerate(course_order):
             try:
-                course_code = IDGenerators.CURSO_CODES[course_name]
+                course_code = COURSE_CODES[course_name]
 
                 # Gerar ID com padding para ordenação (001, 002, etc.)
                 new_course_id = f"course_{str(index + 1).zfill(3)}"
