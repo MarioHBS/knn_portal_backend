@@ -156,6 +156,38 @@ def fs_query(col: str, tenant: str):
     return db.collection(col).where("tenant_id", "==", tenant)
 
 
+def create_entity_sync(
+    database: Any,
+    name: str,
+    doc_id: str,
+    data: dict[str, Any],
+    unique_keys: list[UniqueKey] | tuple[UniqueKey, ...] = (),
+) -> None:
+    """Cria a entidade e suas chaves de unicidade num único `WriteBatch`.
+
+    Usa `batch.create`, que falha se qualquer documento já existir (nunca `set`).
+    Também usada pelos scripts de migração, para terem o mesmo comportamento da API.
+
+    Raises:
+        IdCollisionError: o ID já pertence a outro documento da coleção.
+        DuplicateEntityError: o ID está livre, mas a chave de negócio já existe.
+    """
+    tenant_id = data.get("tenant_id")
+    entity_ref = database.collection(name).document(doc_id)
+    batch = database.batch()
+    batch.create(entity_ref, data)
+    for key in unique_keys:
+        key_ref = database.collection(UNIQUE_KEYS_COLLECTION).document(key.doc_id)
+        batch.create(key_ref, unique_key_document(key, tenant_id, name, doc_id))
+    try:
+        batch.commit()
+    except AlreadyExists as exc:
+        if entity_ref.get().exists:
+            raise IdCollisionError(f"{name}/{doc_id}") from exc
+        kind = unique_keys[0].kind if unique_keys else name
+        raise DuplicateEntityError(kind) from exc
+
+
 class FirestoreClient:
     """Cliente para acesso ao Firestore."""
 
@@ -349,24 +381,8 @@ class FirestoreClient:
             raise Exception("Firestore não inicializado")
 
         name = str(getattr(collection, "value", collection))
-        tenant_id = data.get("tenant_id")
 
-        def _commit() -> None:
-            entity_ref = db.collection(name).document(doc_id)
-            batch = db.batch()
-            batch.create(entity_ref, data)
-            for key in unique_keys:
-                key_ref = db.collection(UNIQUE_KEYS_COLLECTION).document(key.doc_id)
-                batch.create(key_ref, unique_key_document(key, tenant_id, name, doc_id))
-            try:
-                batch.commit()
-            except AlreadyExists as exc:
-                if entity_ref.get().exists:
-                    raise IdCollisionError(f"{name}/{doc_id}") from exc
-                kind = unique_keys[0].kind if unique_keys else name
-                raise DuplicateEntityError(kind) from exc
-
-        await asyncio.to_thread(_commit)
+        await asyncio.to_thread(create_entity_sync, db, name, doc_id, data, unique_keys)
         logger.info(f"Entidade {name}/{doc_id} criada com sucesso.")
 
     @staticmethod
@@ -402,17 +418,16 @@ class FirestoreClient:
             if old_key is not None and old_key != new_key:
                 old_ref = keys.document(old_key.doc_id)
                 old_snapshot = old_ref.get()
-                if old_snapshot.exists and (old_snapshot.to_dict() or {}).get(
-                    "entity_id"
-                ) == doc_id:
+                if (
+                    old_snapshot.exists
+                    and (old_snapshot.to_dict() or {}).get("entity_id") == doc_id
+                ):
                     batch.delete(old_ref)
             batch.update(entity_ref, data)
             try:
                 batch.commit()
             except AlreadyExists as exc:
-                raise DuplicateEntityError(
-                    new_key.kind if new_key else name
-                ) from exc
+                raise DuplicateEntityError(new_key.kind if new_key else name) from exc
 
         await asyncio.to_thread(_commit)
         logger.info(f"Entidade {name}/{doc_id} atualizada com sucesso.")
@@ -437,9 +452,10 @@ class FirestoreClient:
                     key_snapshot = key_ref.get()
                     # Só apaga a chave se ela pertence a esta entidade: documentos
                     # antigos podem partilhar e-mail com outra entidade dona da chave.
-                    if key_snapshot.exists and (key_snapshot.to_dict() or {}).get(
-                        "entity_id"
-                    ) == doc_id:
+                    if (
+                        key_snapshot.exists
+                        and (key_snapshot.to_dict() or {}).get("entity_id") == doc_id
+                    ):
                         batch.delete(key_ref)
             batch.delete(entity_ref)
             batch.commit()

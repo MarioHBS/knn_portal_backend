@@ -206,3 +206,6 @@ access_token.txt
 
 # Windows
 Thumbs.db
+
+# Backups de bancos (contêm dados pessoais de teste)
+data/backups/
