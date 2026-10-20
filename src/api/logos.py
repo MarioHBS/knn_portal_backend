@@ -44,8 +44,8 @@ async def list_partner_logos(
         Lista de logos com informações detalhadas:
         [
             {
-                "partner_id": "PTN_A1E3018_AUT",
-                "filename": "PTN_A1E3018_AUT.png",
+                "partner_id": "PTN_7K3M9Q2XH4RB",
+                "filename": "PTN_7K3M9Q2XH4RB.png",
                 "url": "https://...",
                 "category": "AUT",
                 "size": 12345,
@@ -94,13 +94,13 @@ async def get_partner_logo(
     Obtém o logo de um parceiro específico (apenas administradores).
 
     Args:
-        partner_id: ID do parceiro (ex: "PTN_A1E3018_AUT")
+        partner_id: ID do parceiro (ex: "PTN_7K3M9Q2XH4RB")
         current_user: Dados do usuário administrador autenticado
 
     Returns:
         Informações do logo do parceiro:
         {
-            "partner_id": "PTN_A1E3018_AUT",
+            "partner_id": "PTN_7K3M9Q2XH4RB",
             "url": "https://...",
             "found": true
         }
