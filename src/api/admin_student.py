@@ -107,6 +107,19 @@ async def create_student(
         ) from e
 
 
+def _matches_student_filters(item: dict, search: str | None, course: str | None) -> bool:
+    """Filtro em memória de `search` (nome ou e-mail) e `course` (livro)."""
+    if course and (item.get("book") or "") != course:
+        return False
+    if search:
+        needle = search.strip().lower()
+        email = (item.get("contact") or {}).get("email") or ""
+        haystack = f"{item.get('name') or ''} {email}".lower()
+        if needle not in haystack:
+            return False
+    return True
+
+
 # C .R. U D
 @router.get("/students", response_model=PaginatedResponse[StudentModel])
 async def get_student_list(
@@ -114,10 +127,17 @@ async def get_student_list(
         10, ge=1, le=100, description="Número máximo de itens por página"
     ),
     offset: int = Query(0, ge=0, description="Offset para paginação"),
+    search: str | None = Query(
+        None, description="Texto contido no nome ou no e-mail do aluno"
+    ),
+    course: str | None = Query(None, description="Curso (livro) do aluno"),
     current_user: JWTPayload = Depends(validate_admin_role),
 ):
     """
     Lista todos os estudantes com paginação.
+
+    Com `search` ou `course` o filtro é aplicado em memória sobre os alunos do
+    tenant (até 1000), porque o Firestore não tem busca por texto.
     """
     try:
         logger.info("🔍 INICIANDO BUSCA DE ESTUDANTES")
@@ -127,12 +147,17 @@ async def get_student_list(
 
         # 1. Buscar lista de estudantes
         logger.info("🔄 Executando query_documents...")
+        filtered_in_memory = bool(search or course)
         items = await firestore_client.query_documents(
             CollectionType.STUDENT.value,
             tenant_id=current_user.tenant,
-            limit=limit,
-            offset=offset,
+            limit=1000 if filtered_in_memory else limit,
+            offset=0 if filtered_in_memory else offset,
         )
+        if filtered_in_memory:
+            items = [i for i in items if _matches_student_filters(i, search, course)]
+            filtered_total = len(items)
+            items = items[offset : offset + limit]
         logger.info(f"📊 Query retornou {len(items)} documentos")
 
         if items:
@@ -172,9 +197,12 @@ async def get_student_list(
 
         # 2. Obter a contagem total de estudantes
         logger.info("🔄 Obtendo contagem total...")
-        total = await firestore_client.get_collection_count(
-            CollectionType.STUDENT.value, tenant_id=current_user.tenant
-        )
+        if filtered_in_memory:
+            total = filtered_total
+        else:
+            total = await firestore_client.get_collection_count(
+                CollectionType.STUDENT.value, tenant_id=current_user.tenant
+            )
         logger.info(f"📊 Contagem total: {total}")
 
         # 3. Criar resposta paginada
