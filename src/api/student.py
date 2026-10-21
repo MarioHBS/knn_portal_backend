@@ -61,7 +61,7 @@ async def list_partners(
     - Acesso apenas a parceiros ativos
     """
     try:
-        return await PartnersService.list_partners_common(
+        partners, _total = await PartnersService.list_partners_common(
             current_user=current_user,
             cat=cat,
             ord=ord,
@@ -70,6 +70,7 @@ async def list_partners(
             use_circuit_breaker=True,  # Habilitado para estudantes
             enable_ordering=False,  # Desabilitado para evitar índices
         )
+        return PartnerListResponse(data=partners)
 
     except Exception as e:
         logger.error(f"Erro detalhado ao listar parceiros: {str(e)}", exc_info=True)
@@ -86,6 +87,15 @@ async def list_partners(
         ) from e
 
 
+def _audience_includes_students(audience) -> bool:
+    """Indica se o público do benefício inclui estudantes."""
+    if isinstance(audience, list):
+        return any(item in ("student", "students", "all") for item in audience)
+    if isinstance(audience, str):
+        return audience in ("student", "students", "all")
+    return False
+
+
 @router.get("/benefits", response_model=BenefitListResponse)
 async def list_benefits(
     cat: str | None = Query(None, description="Filtro por categoria do benefício"),
@@ -100,6 +110,7 @@ async def list_benefits(
     - Considera apenas parceiros ativos
     - Considera apenas benefícios com status "active"
     - Considera apenas benefícios cujo público inclui estudantes ("student" ou "all")
+    - Lê um documento plano por benefício (com partner_id), como as rotas admin gravam
     - Opcionalmente filtra por categoria via parâmetro `cat`
     - Paginação por `limit` e `offset`
     """
@@ -117,9 +128,7 @@ async def list_benefits(
             limit=500,
             offset=0,
         )
-        active_partner_ids = {
-            p.get("id") for p in partners_result.get("items", []) if p.get("id")
-        }
+        active_partner_ids = {p.get("id") for p in partners_result if p.get("id")}
 
         logger.info(
             f"[student/benefits] Parceiros ativos encontrados: {len(active_partner_ids)}"
@@ -129,7 +138,8 @@ async def list_benefits(
                 "[student/benefits] Nenhum parceiro ativo encontrado para o tenant atual"
             )
 
-        # 2) Buscar documentos de benefícios do tenant
+        # 2) Buscar benefícios do tenant (um documento plano por benefício,
+        #    com partner_id; é o formato gravado pelas rotas admin)
         benefits_docs = await firestore_client.query_documents(
             "benefits",
             tenant_id=current_user.tenant,
@@ -137,84 +147,34 @@ async def list_benefits(
             offset=0,
         )
 
-        doc_ids = [d.get("id") for d in benefits_docs.get("items", []) if d.get("id")]
         logger.info(
-            f"[student/benefits] Documentos de benefícios consultados: {len(doc_ids)} | ids={doc_ids[:10]}"
+            f"[student/benefits] Documentos de benefícios consultados: {len(benefits_docs)}"
         )
 
-        # 3) Extrair benefícios válidos para estudantes
-        from src.models.benefit import BenefitDTO
+        # 3) Filtrar benefícios válidos para estudantes e converter para o modelo
+        from src.models.benefit import BenefitFirestoreDTO
 
         collected: list[BenefitModel] = []
 
-        for doc in benefits_docs.get("items", []):
-            partner_id = doc.get("id")
-            if not partner_id or partner_id not in active_partner_ids:
+        for doc in benefits_docs:
+            doc_id = doc.get("id")
+            if not doc_id or doc.get("partner_id") not in active_partner_ids:
                 continue
 
-            # Cada documento possui múltiplos benefícios com chaves BNF_*
-            benefit_keys = [
-                k for k in doc if isinstance(k, str) and k.startswith("BNF_")
-            ]
-            logger.debug(
-                f"[student/benefits] Documento {partner_id} possui {len(benefit_keys)} benefícios (BNF_*)"
-            )
+            if doc.get("status") != "active":
+                continue
 
-            for key, benefit_data in doc.items():
-                if not isinstance(key, str) or not key.startswith("BNF_"):
-                    continue
+            if not _audience_includes_students(doc.get("audience")):
+                continue
 
-                system = (
-                    benefit_data.get("system", {})
-                    if isinstance(benefit_data, dict)
-                    else {}
-                )
-                status_value = system.get("status", "")
-                audience = system.get("audience", "")
+            # Filtro por categoria, se fornecido
+            if cat and str(doc.get("category") or "").lower() != cat.lower():
+                continue
 
-                # Filtrar apenas ativos
-                if status_value != "active":
-                    continue
-
-                # Verificar se o público inclui estudantes
-                audience_includes_students = False
-                if audience in ("all", "students", "student"):
-                    audience_includes_students = True
-                elif isinstance(audience, list):
-                    audience_includes_students = (
-                        "student" in audience
-                        or "students" in audience
-                        or "all" in audience
-                    )
-                elif isinstance(audience, str):
-                    audience_includes_students = (
-                        "student" in audience or audience == "all"
-                    )
-
-                if not audience_includes_students:
-                    continue
-
-                # Converter para modelo Benefit
-                try:
-                    dto = BenefitDTO(
-                        key=key, benefit_data=benefit_data, partner_id=partner_id
-                    )
-                    benefit_obj = dto.to_benefit()
-
-                    # Filtro por categoria, se fornecido
-                    if cat:
-                        try:
-                            if str(benefit_obj.category).lower() != str(cat).lower():
-                                continue
-                        except Exception:
-                            # Se category não for comparável diretamente, pular filtro
-                            pass
-
-                    collected.append(benefit_obj)
-                except Exception as e:
-                    logger.error(
-                        f"Erro ao converter benefício {key} do parceiro {partner_id}: {str(e)}"
-                    )
+            try:
+                collected.append(BenefitFirestoreDTO(**doc).to_model(id=doc_id))
+            except Exception as e:
+                logger.error(f"Erro ao converter benefício {doc_id}: {str(e)}")
 
         # 4) Paginação em memória dos benefícios coletados
         total = len(collected)
@@ -446,7 +406,7 @@ async def create_validation_code(
 
 
 # Endpoint de Perfil do Estudante
-@router.get("/me", response_model=StudentFirestoreDTO)
+@router.get("/me", response_model=StudentModel)
 async def get_student_profile(
     current_user: JWTPayload = Depends(validate_student_role),
 ) -> StudentModel:
@@ -478,7 +438,7 @@ async def get_student_profile(
         # Validar/normalizar usando StudentDTO
         try:
             student_dto = StudentFirestoreDTO(**student_doc)
-            student_obj = student_dto.to_model()
+            student_obj = student_dto.to_model(student_id)
             # student_dto = StudentDTO.from_student(student_obj)  # Depois para StudentDTO
         except Exception as e:
             logger.error(

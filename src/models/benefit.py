@@ -204,6 +204,25 @@ class BenefitFirestoreDTO(BaseModel):
         ]
     )
 
+    @field_validator("audience", mode="before")
+    @classmethod
+    def normalize_audience(cls, value):  # noqa: N805
+        """Aceita o público como texto (formato legado do Firestore) ou lista.
+
+        No Firestore o campo aparece como ``"student"``, ``"employee"``,
+        ``"students"``, ``"employees"`` ou ``"all"``; as rotas admin gravam lista.
+        """
+        if not isinstance(value, str):
+            return value
+        text = value.strip().lower()
+        if text == "all":
+            return [BenefitAudienceOPTIONS.STUDENT, BenefitAudienceOPTIONS.EMPLOYEE]
+        if text in ("student", "students"):
+            return [BenefitAudienceOPTIONS.STUDENT]
+        if text in ("employee", "employees"):
+            return [BenefitAudienceOPTIONS.EMPLOYEE]
+        return value
+
     @model_validator(mode="after")
     def validate_dates(self) -> "BenefitFirestoreDTO":
         """Valida se a data de término é posterior à data de início."""
