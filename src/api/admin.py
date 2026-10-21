@@ -4,7 +4,7 @@ Implementação dos endpoints para o perfil de administrador (admin).
 
 import os
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, time
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from firebase_admin import auth
@@ -564,13 +564,47 @@ async def search_correspondent_user(
     return UserModel(**user_data)
 
 
+# Campos do payload de atualização do aluno -> caminho no documento do Firestore
+_STUDENT_UPDATE_FIELD_PATHS = {
+    "name": "name",
+    "book": "book",
+    "student_occupation": "occupation",
+    "student_phone": "contact.phone",
+    "zip": "address.zip",
+    "add_neighbor": "address.neighborhood",
+    "add_complement": "address.complement",
+    "guardian_name": "guardian.name",
+    "guardian_email": "guardian.email",
+    "guardian_phone": "guardian.phone",
+}
+
+
+def _to_firestore_update_data(collection: CollectionType, data: dict) -> dict:
+    """Ajusta o payload de atualização ao formato do documento no Firestore.
+
+    - `date` não é um tipo do Firestore: vira `datetime` à meia-noite UTC.
+    - No aluno, os campos do payload são mapeados para os caminhos aninhados do documento
+      (por exemplo, `student_phone` -> `contact.phone`); o e-mail é tratado em `update_entity`.
+    """
+    converted = {}
+    for key, value in data.items():
+        if collection == CollectionType.STUDENT:
+            key = _STUDENT_UPDATE_FIELD_PATHS.get(key, key)
+        if isinstance(value, date) and not isinstance(value, datetime):
+            value = datetime.combine(value, time.min, tzinfo=UTC)
+        converted[key] = value
+    return converted
+
+
 async def update_entity(
     entity_id: str, model: BaseModel, collection: CollectionType, tenant: str
 ) -> EntityResponse:
     """Atualiza um documento na coleção especificada."""
     try:
         # Converte o modelo para um dicionário
-        update_data = model.model_dump(exclude_unset=True)
+        update_data = _to_firestore_update_data(
+            collection, model.model_dump(exclude_unset=True)
+        )
 
         if not update_data:
             raise HTTPException(

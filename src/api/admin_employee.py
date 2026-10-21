@@ -1,4 +1,3 @@
-from datetime import UTC, datetime
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, status
 from pydantic_core import ValidationError
@@ -7,6 +6,7 @@ from src.api.admin import (
     create_firebase_user,
     create_new_entity,
     delete_firebase_user,
+    update_entity,
     verify_existence,
 )
 from src.auth import JWTPayload, validate_admin_role
@@ -147,17 +147,11 @@ async def get_employee_list(
             except ValidationError as e:
                 employee_id = item.get("id", "unknown")
                 logger.error(
-                    f"❌ Pydantic Validation Error for employee ID {employee_id}: {e}, Data: {item}"
+                    f"❌ Pydantic Validation Error for employee ID {employee_id}: {e}"
                 )
-                raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                    detail={
-                        "error": {
-                            "code": "VALIDATION_ERROR",
-                            "msg": f"Validation error for employee ID {employee_id}: {e}",
-                        }
-                    },
-                ) from e
+                # Um documento com dado inválido não pode derrubar a lista inteira:
+                # fica registrado no log e a lista segue com os demais.
+                continue
 
         logger.info(f"📊 Total de funcionários processados: {len(employees)}")
 
@@ -246,7 +240,9 @@ async def set_employee_individual(
     """
     try:
         # Verificar se o funcionário existe
-        existing_employee = await firestore_client.get_document("employees", id)
+        existing_employee = await firestore_client.get_document(
+            "employees", id, tenant_id=current_user.tenant
+        )
         if (
             not existing_employee
             or existing_employee.get("tenant_id") != current_user.tenant
@@ -258,15 +254,23 @@ async def set_employee_individual(
                 },
             )
 
-        # Atualizar dados
-        update_data = EmployeeFirestoreDTO.from_update(
-            employee_data, datetime.now(UTC).isoformat()
+        # Atualizar só os campos que o documento guarda; `update_entity` mantém a
+        # chave de unicidade do e-mail e converte tipos para o Firestore.
+        persisted_fields = employee_data.model_dump(
+            include={"name", "email", "phone", "zip", "role", "active"},
+            exclude_unset=True,
+        )
+        await update_entity(
+            entity_id=id,
+            model=EmployeeUpdateDTO(**persisted_fields),
+            collection=CollectionType.EMPLOYEE,
+            tenant=current_user.tenant,
         )
 
-        await firestore_client.update_document("employees", id, update_data)
-
         # Obter dados atualizados
-        updated_employee_data = await firestore_client.get_document("employees", id)
+        updated_employee_data = await firestore_client.get_document(
+            "employees", id, tenant_id=current_user.tenant
+        )
         employee = EmployeeFirestoreDTO(**updated_employee_data).to_model(id)
 
         return EntityResponse[EmployeeModel](

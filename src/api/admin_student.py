@@ -181,17 +181,11 @@ async def get_student_list(
             except ValidationError as e:
                 student_id = item.get("id", "unknown")
                 logger.error(
-                    f"❌ Pydantic Validation Error for student ID {student_id}: {e}, Data: {item}"
+                    f"❌ Pydantic Validation Error for student ID {student_id}: {e}"
                 )
-                raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                    detail={
-                        "error": {
-                            "code": "VALIDATION_ERROR",
-                            "msg": f"Validation error for student ID {student_id}: {e}",
-                        }
-                    },
-                ) from e
+                # Um documento com dado inválido não pode derrubar a lista inteira:
+                # fica registrado no log e a lista segue com os demais.
+                continue
 
         logger.info(f"📊 Total de estudantes processados: {len(students)}")
 
@@ -293,11 +287,19 @@ async def set_student_individual(
             "Estudante não encontrado",
         )
 
-        return await update_entity(
+        result = await update_entity(
             entity_id=id,
             model=data,
             collection=CollectionType.STUDENT,
             tenant=current_user.tenant,
+        )
+
+        # `update_entity` devolve só o que foi gravado; a resposta é o aluno completo.
+        student_doc = await firestore_client.get_document(
+            CollectionType.STUDENT.value, id, tenant_id=current_user.tenant
+        )
+        return EntityResponse[StudentModel](
+            data=StudentFirestoreDTO(**student_doc).to_model(id), msg=result.msg
         )
 
     except HTTPException:

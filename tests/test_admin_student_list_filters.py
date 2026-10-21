@@ -90,3 +90,17 @@ async def test_search_without_match_returns_empty_page():
 
     assert result.items == []
     assert result.total == 0
+
+
+@pytest.mark.asyncio
+async def test_invalid_student_document_is_skipped_not_fatal():
+    broken = {"id": "STD_000000000009", "name": "Sem dados", "tenant_id": TENANT}
+    with patch("src.api.admin_student.firestore_client") as fs:
+        fs.query_documents = AsyncMock(return_value=[broken, DOCS[0]])
+        fs.get_collection_count = AsyncMock(return_value=2)
+
+        result = await get_student_list(
+            limit=10, offset=0, search=None, course=None, current_user=_admin()
+        )
+
+    assert [s.id for s in result.items] == ["STD_000000000001"]

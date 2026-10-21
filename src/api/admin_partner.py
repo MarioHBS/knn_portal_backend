@@ -175,17 +175,11 @@ async def get_partner_list(
             except ValidationError as e:
                 partner_id = item.get("id", "sem_id")
                 logger.error(
-                    f"❌ Pydantic Validation Error for partner ID {partner_id}: {e}, Data: {item}"
+                    f"❌ Pydantic Validation Error for partner ID {partner_id}: {e}"
                 )
-                raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                    detail={
-                        "error": {
-                            "code": "VALIDATION_ERROR",
-                            "msg": f"Validation error for partner ID {partner_id}: {e}",
-                        }
-                    },
-                ) from e
+                # Um documento com dado inválido não pode derrubar a lista inteira:
+                # fica registrado no log e a lista segue com os demais.
+                continue
 
         logger.info(f"✅ Parceiros processados: {len(partners)}")
 
