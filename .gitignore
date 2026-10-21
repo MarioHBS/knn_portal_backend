@@ -209,3 +209,4 @@ Thumbs.db
 
 # Backups de bancos (contêm dados pessoais de teste)
 data/backups/
+data/emulator/
