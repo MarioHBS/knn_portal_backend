@@ -1,202 +1,116 @@
-# Portal de Benefícios KNN - Documentação
+# KNN Portal Journey Club — Backend
 
-## Visão Geral
-
-O Portal de Benefícios KNN é uma API REST desenvolvida com FastAPI para gerenciar benefícios oferecidos a alunos da KNN Idiomas por parceiros comerciais. O sistema permite que alunos visualizem parceiros e promoções, gerem códigos de validação, e que parceiros resgatem esses códigos para oferecer benefícios.
+API REST (FastAPI, Python 3.11+) do clube de benefícios da KNN. Alunos e funcionários consultam
+parceiros e benefícios, geram códigos de validação e mantêm favoritos; parceiros resgatam os
+códigos; administradores gerenciam entidades e acompanham métricas.
 
 ## Arquitetura
 
-- **Backend**: FastAPI + asyncpg em contêiner
-- **Banco de Dados**:
-  - Primário: Firestore multi-região
-  - Contingência: PostgreSQL (espelho diário via Pub/Sub)
-- **Autenticação**: JWT Bearer obrigatório em todas as rotas
-- **Resiliência**: Circuit-breaker para fallback entre Firestore e PostgreSQL
-- **Segurança**: CPF nunca armazenado em texto claro, sempre em hash SHA-256
+- **Persistência**: todo acesso passa por `src/db/unified_client.py` (`UnifiedDatabaseClient`).
+  Firestore é o primário; PostgreSQL é contingência (`POSTGRES_ENABLED`), acionado por circuit
+  breaker (`src/db/circuit_breaker.py`, limiar e timeout via `CIRCUIT_BREAKER_*`). Routers e
+  services nunca chamam `firestore.py` ou `postgres.py` diretamente.
+- **Multi-tenant**: toda operação recebe `tenant_id`, e os dados são marcados com ele. O tenant
+  efetivo vem do claim `tenant` do ID token verificado; `X-Tenant-ID` é ignorado.
+- **Multi-database Firestore**: `FIRESTORE_DATABASES_LIST` (padrão `["(default)", "knn-benefits"]`)
+  e `CURRENT_FIRESTORE_DATABASE` em `src/config.py`. Confira qual está ativo ao depurar.
+- **Configuração**: centralizada em `src/config.py`. Não leia variáveis de ambiente fora dele.
+- **Logs**: structlog, com CPF mascarado. Rate limit com slowapi (100 req/min por padrão;
+  `RATE_LIMIT_REDEEM` = `5/minute` no resgate).
 
-## Estrutura do Projeto
+### Autenticação (D-012)
 
-```text
-portal-knn/
-├── src/                      # Código-fonte principal
-│   ├── api/                  # Endpoints da API
-│   │   ├── student.py        # Endpoints para alunos
-│   │   ├── partner.py        # Endpoints para parceiros
-│   │   ├── admin.py          # Endpoints para administradores
-│   │   └── __init__.py       # Inicialização do router
-│   ├── db/                   # Camada de acesso a dados
-│   │   ├── firestore.py      # Cliente Firestore
-│   │   ├── postgres.py       # Cliente PostgreSQL
-│   │   ├── circuit_breaker.py # Implementação do circuit breaker
-│   │   ├── mock_db.py        # Simulação de banco para testes
-│   │   └── __init__.py       # Inicialização do módulo de dados
-│   ├── models/               # Modelos de dados
-│   │   └── __init__.py       # Definições Pydantic
-│   ├── utils/                # Utilitários
-│   │   ├── logging.py        # Configuração de logs
-│   │   ├── rate_limit.py     # Limitação de requisições
-│   │   ├── security.py       # Funções de segurança
-│   │   ├── business_rules.py # Regras de negócio
-│   │   └── __init__.py       # Inicialização de utilitários
-│   ├── auth.py               # Autenticação e autorização
-│   ├── config.py             # Configurações do sistema
-│   └── main.py               # Ponto de entrada da aplicação
-├── tests/                    # Testes automatizados
-│   └── test_api.py           # Testes dos endpoints
-├── Dockerfile                # Configuração do contêiner
-├── requirements.txt          # Dependências Python
-├── openapi.yaml              # Documentação OpenAPI
-├── deploy_cloudrun.sh        # Script de deploy no Cloud Run
-├── run_server.py             # Script para iniciar servidor local
-├── test_endpoints.py         # Script para testar endpoints
-├── generate_test_data.py     # Geração de dados para testes
-├── run_tests.sh              # Script para executar testes
-├── seed_dev.py               # Script para criar dados iniciais
-├── manual_tests.md           # Documentação de testes manuais
-└── README.md                 # Documentação principal
-`$language
+Apenas Firebase ID token, verificado com `firebase_admin.auth.verify_id_token`. Não há JWT local,
+JWKS nem `/users/login`, `/users/refresh` ou `/users/validate`.
 
-## Perfis de Usuário
+- Cliente envia `Authorization: Bearer <firebase_id_token>`.
+- Claims obrigatórios: `role` (`admin`, `employee`, `student`, `partner`) e `tenant`;
+  `entity_id` é opcional para admin. Claim ausente ou inválido retorna 403, sem defaults.
+- Rotas admin verificam revogação (`check_revoked=True`).
+- `TESTING_MODE` é falso por padrão e é rejeitado em produção ou Cloud Run; no Cloud Run,
+  `ENVIRONMENT` precisa ser explícito.
 
-O sistema possui três perfis de usuário:
+Contrato completo: `.sdd/stages/004-decisao-modelo-autenticacao/spec.md`.
 
-1. **Aluno (student)**: Visualiza parceiros, gera códigos de validação, gerencia favoritos
-2. **Parceiro (partner)**: Resgata códigos, gerencia promoções, visualiza relatórios
-3. **Administrador (admin)**: Gerencia alunos, parceiros, promoções e visualiza métricas
+### IDs
 
-## Regras de Negócio Principais
+Gerados só pelo backend (`src/utils/id_generators.py`): `STD_<code>_<suffix>`,
+`EMP_<code>_<suffix>`, `PTN_<code>_<suffix>`. O frontend não gera nem valida esses IDs.
 
-- Códigos de validação são numéricos de 6 dígitos e expiram em 3 minutos
-- Códigos só podem ser usados uma vez
-- Alunos só podem gerar códigos se estiverem com matrícula ativa
-- Parceiros têm limite de 5 resgates por minuto por IP
-- CPF é validado e armazenado apenas como hash
+## Endpoints
 
-## Resiliência e Segurança
+Prefixo `/v1`. Swagger em `/v1/docs`, ReDoc em `/v1/redoc`; especificação em `openapi.yaml`.
 
-- Circuit-breaker: após 3 falhas consecutivas no Firestore, o sistema usa apenas PostgreSQL
-- Logs estruturados com mascaramento de CPF
-- CORS restrito aos domínios permitidos
-- Verificação de assinatura JWT via JWKS
+| Router | Prefixo | Consumidor |
+| --- | --- | --- |
+| `student.py` | `/student` | Parceiros, benefícios, códigos de validação, favoritos, perfil |
+| `employee.py` | `/employee` | Equivalente ao aluno, para funcionários |
+| `partner.py` | `/partner` | Resgate de códigos (`/redeem`) e relatórios |
+| `admin*.py` | `/admin` | CRUD de benefícios, funcionários, parceiros e alunos; métricas |
+| `courses.py` | `/courses` | Cursos |
+| `users.py` | `/users` | `/me`, `/set-password` |
+| `logos.py` | `/logos` | Logos de parceiros |
+| `sync.py` | `/sync` | Sincronização de dados |
 
-## Como Executar
+Um router novo só funciona depois de `include_router` em `src/main.py`. Hoje `exclude_benefit.py`
+e `utils.py` existem mas **não estão ligados** (ver `.sdd/stages/001-auditoria-estado-atual/report.md`).
 
-### Requisitos
+## Regras de negócio
 
-- Python 3.11+
-- Docker (opcional, para contêiner)
+- Código de validação: 6 dígitos numéricos, expira em 3 minutos, uso único.
+- Só gera código quem tem matrícula ativa.
+- Resgate limitado a 5 por minuto por IP.
+- CPF validado e armazenado apenas como hash SHA-256 (`CPF_HASH_SALT`; CNPJ usa `CNPJ_HASH_SALT`).
 
-### Instalação
-
-1. Clone o repositório
-2. Instale as dependências:
-
-   ```bash
-   pip install -r requirements.txt
-   ```
-
-3. Configure as variáveis de ambiente:
-   - Copie o arquivo `.env.example` para `.env` e ajuste as configurações conforme necessário:
-
-     ```bash
-     cp .env.example .env
-     ```
-
-   - As principais variáveis são:
-     - `KNN_USE_TEST_DATABASE`: Define se deve usar dados simulados (true/false)
-     - `DEBUG`: Ativa logs detalhados (true/false)
-     - `ENVIRONMENT`: Ambiente de execução (development/staging/production)
-     - `PORT`: Porta do servidor (padrão: 8080)
-
-### Execução Local
-
-Para iniciar o servidor em modo de desenvolvimento:
+## Setup
 
 ```bash
-python scripts/run_server.py
-`$language
+python -m venv .venv && .venv\Scripts\activate   # ou source .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env                              # preencha os valores
+python scripts/run_server.py                      # ou: uvicorn src.main:app --reload
+```
 
-Para executar com dados simulados (sem Firestore/PostgreSQL reais):
+Principais variáveis do `.env` (lista completa em `.env.example`): `ENVIRONMENT`, `TESTING_MODE`,
+`PORT`, `FIRESTORE_PROJECT`, `POSTGRES_ENABLED`, `POSTGRES_CONNECTION_STRING`,
+`GOOGLE_APPLICATION_CREDENTIALS` (só local), `FIREBASE_STORAGE_BUCKET`, `CPF_HASH_SALT`,
+`CNPJ_HASH_SALT`, `CIRCUIT_BREAKER_THRESHOLD`, `CIRCUIT_BREAKER_TIMEOUT`, `MODE`
+(`normal` = Firestore primário, `degraded` = PostgreSQL primário) e `EMAIL_*`.
 
-```bash
-
-# Opção 1: Definir variável de ambiente
-
-KNN_USE_TEST_DATABASE=true python scripts/run_server.py
-
-# Opção 2: Editar o arquivo .env e definir KNN_USE_TEST_DATABASE=true
-
-python scripts/run_server.py
-`$language
-
-### Variáveis de Ambiente
-
-O projeto suporta as seguintes variáveis de ambiente (definidas no arquivo `.env`):
-
-- **KNN_USE_TEST_DATABASE**: Modo de teste com dados simulados (true/false)
-- **DEBUG**: Ativa logs detalhados (true/false)
-- **ENVIRONMENT**: Ambiente de execução (development/staging/production)
-- **PORT**: Porta do servidor (padrão: 8080)
-- **FIRESTORE_PROJECT**: ID do projeto Firestore
-- **POSTGRES_CONNECTION_STRING**: String de conexão PostgreSQL
-- **CNPJ_HASH_SALT**: Salt para hash de CNPJ
-- **CPF_HASH_SALT**: Salt para hash de CPF
-- **JWKS_URL**: URL do JWKS para validação JWT
-- **MODE**: Modo de operação (normal/degraded)
-
-### Testes
-
-Para executar todos os testes automatizados (incluindo linting com Ruff):
+## Qualidade
 
 ```bash
-./run_tests.sh
-`$language
+ruff check .
+ruff format .
+pytest tests/                    # suíte completa
+pytest tests/test_x.py::test_y -v
+pytest -m "not slow"
+pytest --cov=src                 # instale pytest-cov antes
+```
 
-Para executar apenas o linting:
+A suíte tem falhas conhecidas (94 failed / 76 passed / 4 errors na última medição, com fixtures
+antigas em `test_models_integration.py`). Detalhes em `.sdd/stages/003-limpeza-dados-infra/report.md`
+— não assuma números de docs antigos.
 
-```bash
-ruff check src/
-ruff format src/
-`$language
+## Deploy
 
-Para testes manuais, siga as instruções em `manual_tests.md`.
+Cloud Run, via scripts em `deploy/`: `deploy_cloudrun.sh`, `deploy_cloudrun.ps1` e
+`deploy_cloudrun_no_docker.ps1`. Workflow de CI: `docs/GITHUB_ACTIONS_SETUP.md`.
 
-### Deploy
+## Scripts (`scripts/`)
 
-Para fazer deploy no Google Cloud Run:
+Scripts ad hoc por finalidade: `development/` (seed, geração de dados e tokens de teste),
+`maintenance/` (importações, limpeza de códigos expirados, reset do circuit breaker, criação de
+admin), `migration/` (ajustes de schema/tenant/claims), `debug/` e `testing/`. Veja
+[scripts/README.md](scripts/README.md). Vários alteram dados reais: confira o `FIRESTORE_DATABASE`
+ativo antes de rodar.
 
-```bash
-./deploy_cloudrun.sh
-`$language
+## Referências
 
-## Tokens JWT para Testes
+Uma boa parte de `docs/` é histórica e pode contradizer o código. Ordem de confiança: código,
+`.sdd/constitution.md`, specs em `.sdd/stages/`, depois `docs/`. Úteis:
+[MULTI_DATABASE_FIRESTORE.md](docs/MULTI_DATABASE_FIRESTORE.md),
+[FIRESTORE_SECURITY_RULES_PRODUCTION.md](docs/FIRESTORE_SECURITY_RULES_PRODUCTION.md),
+[METRICS_IMPLEMENTATION_GUIDE.md](docs/METRICS_IMPLEMENTATION_GUIDE.md).
 
-Para facilitar os testes, você pode usar os seguintes tokens JWT:
-
-### Token de Aluno
-
-```text
-eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJzdHVkZW50LWlkIiwicm9sZSI6InN0dWRlbnQiLCJleHAiOjE3MTY5OTIwMDAsImlhdCI6MTcxNjkwNTYwMH0.8Uj7hl5vYGnEZQGR5QeQQOdTKB4ZXEfEiqxJxlE5Pjw
-`$language
-
-### Token de Parceiro
-
-```text
-eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJwYXJ0bmVyLWlkIiwicm9sZSI6InBhcnRuZXIiLCJleHAiOjE3MTY5OTIwMDAsImlhdCI6MTcxNjkwNTYwMH0.Hn5Fq5qSVBN5QjuoYd2KBjTIGJJoV9OQh-VzpNqJrSs
-`$language
-
-### Token de Administrador
-
-```text
-eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJhZG1pbi1pZCIsInJvbGUiOiJhZG1pbiIsImV4cCI6MTcxNjk5MjAwMCwiaWF0IjoxNzE2OTA1NjAwfQ.jQyOq0-KnzH0vqBQwKsqzTBGzKqGLYVj9WdAZKbK5Hs
-`$language
-
-## Documentação da API
-
-A documentação completa da API está disponível em:
-
-- Swagger UI: [http://localhost:8080/v1/docs](http://localhost:8080/v1/docs)
-- ReDoc: [http://localhost:8080/v1/redoc](http://localhost:8080/v1/redoc)
-- OpenAPI JSON: [http://localhost:8080/v1/openapi.json](http://localhost:8080/v1/openapi.json)
-
-Além disso, o arquivo `openapi.yaml` contém a especificação completa da API.
+> `credentials/` e `.env*` contêm segredos reais. Nunca imprima, comite ou copie o conteúdo.

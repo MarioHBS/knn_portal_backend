@@ -35,6 +35,7 @@ from src.config import (
     API_DESCRIPTION,
     API_TITLE,
     API_VERSION,
+    CORS_ORIGIN_REGEX,
     CORS_ORIGINS,
     DEBUG,
     ENVIRONMENT,
@@ -88,6 +89,7 @@ app = FastAPI(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=CORS_ORIGINS,
+    allow_origin_regex=CORS_ORIGIN_REGEX,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

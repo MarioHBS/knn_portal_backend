@@ -4,6 +4,7 @@ Configurações e variáveis de ambiente para o Portal de Benefícios KNN.
 
 import json
 import os
+import re
 from pathlib import Path
 
 # Carregar variáveis do arquivo .env se existir
@@ -88,22 +89,54 @@ if (
 CURRENT_FIRESTORE_DATABASE = FIRESTORE_DATABASES_LIST[FIRESTORE_DATABASE]
 
 # --- Configurações de CORS ---
-if IS_PRODUCTION:
-    CORS_ORIGINS = [
-        "https://knn-journeyclub.vercel.app",
-        "https://journeyclub.com.br/",
-        "https://www.journeyclub.com.br/",
-    ]
-else:
-    CORS_ORIGINS = [
-        "https://portal.knnidiomas.com.br",
-        "http://localhost:5173",
-        "http://localhost:3000",
-        "http://localhost:8080",
-        "http://127.0.0.1:5173",
-        "http://127.0.0.1:3000",
-        "http://127.0.0.1:8080",
-    ]
+# Alias estável do frontend na Vercel. Origens nunca levam barra final: o header
+# `Origin` do navegador não tem. Quando existir domínio próprio, ele entra aqui.
+VERCEL_STABLE_ORIGIN = "https://knn-journeyclub.vercel.app"
+_VERCEL_PROJECT = "knn-journeyclub"
+_VERCEL_SCOPE_PATTERN = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
+
+
+def build_cors_settings(
+    is_production: bool, preview_scope: str
+) -> tuple[list[str], str | None]:
+    """Origens e regex de CORS.
+
+    Produção aceita só o alias estável. Os previews do projeto na Vercel
+    (`knn-journeyclub-<hash>-<escopo>` e `knn-journeyclub-git-<branch>-<escopo>`)
+    entram por regex ancorado, e só se `preview_scope` (o escopo da conta na
+    Vercel) estiver definido; sem ele não há regex.
+
+    Raises:
+        ValueError: se `preview_scope` não for um escopo válido da Vercel.
+    """
+    if is_production:
+        origins = [VERCEL_STABLE_ORIGIN]
+    else:
+        origins = [
+            "https://portal.knnidiomas.com.br",
+            "http://localhost:5173",
+            "http://localhost:3000",
+            "http://localhost:8080",
+            "http://127.0.0.1:5173",
+            "http://127.0.0.1:3000",
+            "http://127.0.0.1:8080",
+        ]
+
+    if not preview_scope:
+        return origins, None
+    if not _VERCEL_SCOPE_PATTERN.match(preview_scope):
+        raise ValueError(
+            "CORS_VERCEL_PREVIEW_SCOPE inválido: use só letras minúsculas, dígitos "
+            "e hífens, sem ponto, barra, espaço nem hífens repetidos ou nas pontas"
+        )
+    regex = rf"^https://{_VERCEL_PROJECT}(-[a-z0-9]+)*-{preview_scope}\.vercel\.app$"
+    return origins, regex
+
+
+CORS_VERCEL_PREVIEW_SCOPE = os.getenv("CORS_VERCEL_PREVIEW_SCOPE", "").strip()
+CORS_ORIGINS, CORS_ORIGIN_REGEX = build_cors_settings(
+    IS_PRODUCTION, CORS_VERCEL_PREVIEW_SCOPE
+)
 
 # --- Configurações de Credenciais ---
 # A variável GOOGLE_APPLICATION_CREDENTIALS é lida automaticamente pelo Google Cloud
