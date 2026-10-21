@@ -5,7 +5,6 @@ Este módulo contém a lógica comum compartilhada entre os endpoints
 de listagem de parceiros para estudantes e funcionários.
 """
 
-import json
 from typing import Any
 
 from src.auth import JWTPayload
@@ -102,9 +101,12 @@ class PartnersService:
                     partner_obj = PartnerModel(**partner_data)
                     partner_objects.append(partner_obj)
                 except Exception as e:
-                    raise ValueError(
-                        f"Failed to parse partner data: {json.dumps(partner_data, indent=2)}. Error: {e}"
-                    ) from e
+                    # Um documento com dado inválido não pode derrubar a listagem inteira:
+                    # registra (só o ID, sem dados pessoais) e segue com os demais.
+                    logger.error(
+                        f"Parceiro {partner_data.get('id', 'sem_id')} ignorado: "
+                        f"dados inválidos ({type(e).__name__}): {e}"
+                    )
 
             logger.info(
                 f"Retornando {len(partner_objects)} de {total} parceiros para usuário "

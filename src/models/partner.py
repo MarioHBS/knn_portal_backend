@@ -26,6 +26,7 @@ class PartnerCategory(str, Enum):
     ENTRETENIMENTO = "Entretenimento"
     VAREJO = "Varejo"
     SERVICOS = "Serviços"
+    SERVICOS_GERAIS = "Serviços Gerais"
     PAPELARIA = "Papelaria"
     ESPORTE = "Esporte"
     SAUDE_BEM_ESTAR = "Saúde e Bem-estar"

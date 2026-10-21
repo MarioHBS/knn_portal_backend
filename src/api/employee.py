@@ -19,6 +19,7 @@ from src.models import (
     ValidationCode,
     ValidationCodeCreationRequest,
 )
+from src.models.employee import EmployeeFirestoreDTO, EmployeeModel
 from src.utils import logger
 from src.utils.partners_service import PartnersService
 
@@ -27,6 +28,57 @@ router = APIRouter(tags=["employee"])
 
 # Dependência para validação de funcionário
 employee_dependency = Depends(validate_employee_role)
+
+
+@router.get("/me", response_model=EmployeeModel)
+async def get_employee_profile(
+    current_user: JWTPayload = employee_dependency,
+) -> EmployeeModel:
+    """
+    Retorna os dados do próprio funcionário a partir da coleção 'employees'.
+
+    O funcionário só acessa o documento identificado por current_user.entity_id,
+    restrito ao tenant do token.
+    """
+    employee_id = current_user.entity_id
+    if not employee_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "error": {
+                    "code": "MISSING_ENTITY_ID",
+                    "msg": "O token não contém o entity_id do funcionário",
+                }
+            },
+        )
+
+    try:
+        employee_doc = await firestore_client.get_document(
+            "employees", employee_id, tenant_id=current_user.tenant
+        )
+        if not employee_doc:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail={
+                    "error": {"code": "NOT_FOUND", "msg": "Funcionário não encontrado"}
+                },
+            )
+
+        return EmployeeFirestoreDTO(**employee_doc).to_model(emp_id=employee_id)
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Erro ao obter perfil do funcionário {employee_id}: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail={
+                "error": {
+                    "code": "SERVER_ERROR",
+                    "msg": "Erro ao obter perfil do funcionário",
+                }
+            },
+        ) from e
 
 
 @router.get("/partners", response_model=PartnerListResponse)
@@ -46,7 +98,7 @@ async def list_partners(
     - Acesso apenas a parceiros ativos
     """
     try:
-        return await PartnersService.list_partners_common(
+        partners, _total = await PartnersService.list_partners_common(
             current_user=current_user,
             cat=cat,
             ord=ord,
@@ -55,6 +107,7 @@ async def list_partners(
             use_circuit_breaker=True,  # Habilitado para funcionários
             enable_ordering=True,  # Habilitado para funcionários
         )
+        return PartnerListResponse(data=partners)
 
     except Exception as e:
         logger.error(

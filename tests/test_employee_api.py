@@ -16,6 +16,22 @@ from src.auth import JWTPayload
 from src.models import ValidationCodeCreationRequest
 
 
+def _partner_model():
+    """Parceiro válido para as respostas tipadas de list_partners."""
+    from src.models import PartnerModel
+
+    return PartnerModel(
+        id="PTN_4D8FQ2M6V0ZC",
+        trade_name="Parceiro Teste",
+        tenant_id="knn",
+        cnpj="12.345.678/0001-99",
+        social_networks={},
+        geolocation={},
+        category="Educação",
+        contact={},
+    )
+
+
 @pytest.fixture
 def mock_employee_user():
     """Fixture para usuário funcionário mock."""
@@ -98,18 +114,15 @@ class TestEmployeePartnersEndpoints:
                 "src.api.employee.PartnersService.list_partners_common"
             ) as mock_service,
         ):
-            mock_service.return_value = {
-                "data": {"items": [mock_partner], "total": 1},
-                "msg": "ok",
-            }
+            mock_service.return_value = ([_partner_model()], 1)
 
             from src.api.employee import list_partners
 
             result = await list_partners(current_user=mock_employee_user)
 
-            assert result["msg"] == "ok"
-            assert len(result["data"]["items"]) == 1
-            assert result["data"]["items"][0]["trade_name"] == "Parceiro Teste"
+            assert result.msg == "ok"
+            assert len(result.data) == 1
+            assert result.data[0].trade_name == "Parceiro Teste"
 
     @pytest.mark.asyncio
     async def test_list_partners_with_filters_and_ordering(
@@ -125,10 +138,7 @@ class TestEmployeePartnersEndpoints:
                 "src.api.employee.PartnersService.list_partners_common"
             ) as mock_service,
         ):
-            mock_service.return_value = {
-                "data": {"items": [mock_partner], "total": 1},
-                "msg": "ok",
-            }
+            mock_service.return_value = ([_partner_model()], 1)
 
             from src.api.employee import list_partners
 
@@ -140,7 +150,7 @@ class TestEmployeePartnersEndpoints:
                 current_user=mock_employee_user,
             )
 
-            assert result["msg"] == "ok"
+            assert result.msg == "ok"
             # Verificar se os parâmetros foram passados corretamente
             mock_service.assert_called_once_with(
                 current_user=mock_employee_user,
@@ -166,16 +176,13 @@ class TestEmployeePartnersEndpoints:
                 "src.api.employee.PartnersService.list_partners_common"
             ) as mock_service,
         ):
-            mock_service.return_value = {
-                "data": {"items": [mock_partner], "total": 1},
-                "msg": "ok",
-            }
+            mock_service.return_value = ([_partner_model()], 1)
 
             from src.api.employee import list_partners
 
             result = await list_partners(current_user=mock_employee_user)
 
-            assert result["msg"] == "ok"
+            assert result.msg == "ok"
             # Verificar se a ordenação padrão foi aplicada
             mock_service.assert_called_once_with(
                 current_user=mock_employee_user,
@@ -618,7 +625,7 @@ class TestEmployeeAPIIntegration:
                 "src.api.employee.PartnersService.list_partners_common"
             ) as mock_service,
         ):
-            mock_service.return_value = {"data": {"items": [], "total": 0}, "msg": "ok"}
+            mock_service.return_value = ([], 0)
 
             from src.api.employee import list_partners
 
@@ -642,7 +649,7 @@ class TestEmployeeAPIIntegration:
                 "src.api.employee.PartnersService.list_partners_common"
             ) as mock_service,
         ):
-            mock_service.return_value = {"data": {"items": [], "total": 0}, "msg": "ok"}
+            mock_service.return_value = ([], 0)
 
             from src.api.employee import list_partners
 

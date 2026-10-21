@@ -1,3 +1,13 @@
+> **Estado atual (stage 007):** o teste de autenticação vigente é
+> `id_token_auth_test.py`: login por e-mail e senha, ID token do Firebase direto na API
+> (`/v1`), sem `/users/login` nem JWT local. Roda só contra o emulador do Firebase Auth
+> (contas de `scripts/development/seed_auth_emulator.py`) e recusa o Firebase real sem
+> `E2E_ALLOW_REAL_AUTH=true`. **Obsoletos desde a stage 004** (dependem de login local, JWT
+> local ou de endpoints que não existem mais, e `base_auth_test.py` traz credenciais fixas):
+> `base_auth_test.py`, `admin_auth_test.py`, `employee_auth_test.py`, `partner_auth_test.py`,
+> `student_auth_test.py`, `auth_test_runner.py`, `complete_auth_flow_test.py`,
+> `generate_token.py` e os `quick_*`/`test_*` desta pasta. Não foram apagados.
+
 # Fluxo Completo de Autenticação e Acesso aos Benefícios
 
 Este documento descreve a solução completa implementada para resolver os problemas de autenticação e acesso aos benefícios no sistema KNN Portal Journey Club Backend.

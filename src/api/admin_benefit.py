@@ -31,6 +31,20 @@ router = APIRouter(
 
 
 # .C. R U D
+def _ensure_benefit_belongs_to_partner(benefit: dict, partner_id: str) -> None:
+    """Garante que o documento plano do benefício pertence ao parceiro da rota."""
+    if benefit.get("partner_id") != partner_id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={
+                "error": {
+                    "code": "NOT_FOUND",
+                    "msg": "Benefício não encontrado para este parceiro",
+                }
+            },
+        )
+
+
 @router.post("/benefits", response_model=EntityResponse[BenefitModel])
 async def create_benefit(
     create_data: BenefitCreateDTO = Body(..., description="Dados do benefício"),
@@ -230,6 +244,8 @@ async def update_benefit(
                 },
             )
 
+        _ensure_benefit_belongs_to_partner(existing_benefit, partner_id)
+
         # Criar DTO atualizado
         updated_dto = BenefitFirestoreDTO.from_create(
             create_data=update_data, partner=partner_id, tenant=current_user.tenant
@@ -287,12 +303,14 @@ async def delete_benefit(
                 },
             )
 
+        _ensure_benefit_belongs_to_partner(benefit, partner_id)
+
         # Remover do Firestore
         await firestore_client.delete_document(CollectionType.BENEFIT, benefit_id)
 
         # Atualizar contadores agregados na coleÃ§Ã£o 'metadata' (benefits)
         await metrics_service_instance.update_metadata_on_crud(
-            CollectionType.BENEFIT, current_user.tenant, operation=CrudOperation.DELETE
+            CollectionType.BENEFIT, current_user.tenant, operation=CrudOperation.SUB
         )
 
         return BaseResponse(msg="BenefÃ­cio removido com sucesso")
