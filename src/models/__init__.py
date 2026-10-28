@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from src.models.course import COURSE_CODES
 from src.models.favorites import (
+    EmployeePartnerFavorite,
     FavoriteRequest,
     FavoriteResponse,
     StudentPartnerFavorite,
@@ -260,6 +261,7 @@ __all__ = [
     "BenefitStatusOPTIONS",
     "FavoriteRequest",
     "FavoriteResponse",
+    "EmployeePartnerFavorite",
     "StudentPartnerFavorite",
     "StudentModel",
     "StudentFirestoreDTO",

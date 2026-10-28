@@ -1,6 +1,7 @@
 """Firestore falso, em memória, para testar scripts de migração e a criação atômica.
 
-Implementa só o que o código do projeto usa: ``collection().document()``,
+Implementa só o que o código do projeto usa: ``collection().document()``, ``where``,
+``order_by``, ``offset``,
 ``get/set/update/delete``, ``stream()``, ``limit()``, ``batch()`` com ``create``,
 ``delete``, ``update`` e ``set`` (``create`` falha no ``commit`` com
 ``AlreadyExists``, sem aplicar nada) e ``collections()``.
@@ -70,19 +71,74 @@ class FakeDocumentReference:
 
 
 class FakeCollection:
-    def __init__(self, database: "FakeDatabase", name: str, limit: int | None = None):
+    """Coleção/consulta falsa; ``where``, ``order_by``, ``limit`` e ``offset`` se encadeiam."""
+
+    _OPERATORS = {
+        "==": lambda a, b: a == b,
+        "!=": lambda a, b: a != b,
+        ">": lambda a, b: a is not None and a > b,
+        ">=": lambda a, b: a is not None and a >= b,
+        "<": lambda a, b: a is not None and a < b,
+        "<=": lambda a, b: a is not None and a <= b,
+        "in": lambda a, b: a in b,
+    }
+
+    def __init__(
+        self,
+        database: "FakeDatabase",
+        name: str,
+        limit: int | None = None,
+        wheres: tuple = (),
+        orders: tuple = (),
+        offset: int = 0,
+    ):
         self._database = database
         self.id = name
         self._limit = limit
+        self._wheres = wheres
+        self._orders = orders
+        self._offset = offset
+
+    def _derive(self, **changes) -> "FakeCollection":
+        state = {
+            "limit": self._limit,
+            "wheres": self._wheres,
+            "orders": self._orders,
+            "offset": self._offset,
+        }
+        state.update(changes)
+        return FakeCollection(self._database, self.id, **state)
 
     def document(self, doc_id: str) -> FakeDocumentReference:
         return FakeDocumentReference(self._database, self.id, doc_id)
 
+    def where(self, field: str, op: str, value: Any) -> "FakeCollection":
+        return self._derive(wheres=(*self._wheres, (field, op, value)))
+
+    def order_by(self, field: str, direction: str = "ASCENDING") -> "FakeCollection":
+        return self._derive(orders=(*self._orders, (field, direction)))
+
     def limit(self, amount: int) -> "FakeCollection":
-        return FakeCollection(self._database, self.id, amount)
+        return self._derive(limit=amount)
+
+    def offset(self, amount: int) -> "FakeCollection":
+        return self._derive(offset=amount)
 
     def stream(self):
         items = list(self._database.data.get(self.id, {}).items())
+        for field, op, value in self._wheres:
+            # Como o Firestore: documento sem o campo nunca casa com ``!=``.
+            items = [
+                (i, d)
+                for i, d in items
+                if field in d and self._OPERATORS[op](d.get(field), value)
+            ]
+        for field, direction in reversed(self._orders):
+            items.sort(
+                key=lambda item, f=field: (item[1].get(f) is None, item[1].get(f)),
+                reverse=str(direction).upper().startswith("DESC"),
+            )
+        items = items[self._offset :]
         if self._limit is not None:
             items = items[: self._limit]
         return iter([FakeSnapshot(self.document(i), d) for i, d in items])

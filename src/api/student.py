@@ -2,9 +2,6 @@
 Implementação dos endpoints para o perfil de aluno (student).
 """
 
-import random
-import string
-from datetime import datetime, timedelta
 
 from fastapi import (
     APIRouter,
@@ -18,7 +15,6 @@ from fastapi import (
 from src.auth import JWTPayload, validate_student_role
 from src.db import firestore_client, postgres_client
 from src.models import (
-    BenefitModel,
     FavoriteRequest,
     FavoriteResponse,
     FavoritesResponse,
@@ -26,13 +22,15 @@ from src.models import (
     PartnerDetailResponse,
     PartnerListResponse,
     PartnerModel,
-    ValidationCode,
     ValidationCodeCreationRequest,
 )
 from src.models.benefit import BenefitListResponse
 from src.models.student import StudentFirestoreDTO, StudentModel
 from src.utils import logger
+from src.utils.benefits_reader import STUDENT_AUDIENCES, read_benefits
 from src.utils.partners_service import PartnersService
+from src.utils.validation_codes import issue_validation_code
+from src.utils.validation_history import list_used_codes
 
 # Criar router
 router = APIRouter(tags=["student"])
@@ -87,15 +85,6 @@ async def list_partners(
         ) from e
 
 
-def _audience_includes_students(audience) -> bool:
-    """Indica se o público do benefício inclui estudantes."""
-    if isinstance(audience, list):
-        return any(item in ("student", "students", "all") for item in audience)
-    if isinstance(audience, str):
-        return audience in ("student", "students", "all")
-    return False
-
-
 @router.get("/benefits", response_model=BenefitListResponse)
 async def list_benefits(
     cat: str | None = Query(None, description="Filtro por categoria do benefício"),
@@ -115,81 +104,15 @@ async def list_benefits(
     - Paginação por `limit` e `offset`
     """
     try:
-        # Logs iniciais para diagnóstico
-        logger.info(
-            f"[student/benefits] Início | tenant={current_user.tenant} | student_id={current_user.entity_id} | cat={cat} | limit={limit} | offset={offset}"
-        )
-
-        # 1) Buscar parceiros ativos do tenant
-        partners_result = await firestore_client.query_documents(
-            "partners",
+        paginated = await read_benefits(
+            firestore_client,
             tenant_id=current_user.tenant,
-            filters=[("active", "==", True)],
-            limit=500,
-            offset=0,
+            accepted_audiences=STUDENT_AUDIENCES,
+            cat=cat,
+            limit=limit,
+            offset=offset,
+            log_prefix="student/benefits",
         )
-        active_partner_ids = {p.get("id") for p in partners_result if p.get("id")}
-
-        logger.info(
-            f"[student/benefits] Parceiros ativos encontrados: {len(active_partner_ids)}"
-        )
-        if not active_partner_ids:
-            logger.warning(
-                "[student/benefits] Nenhum parceiro ativo encontrado para o tenant atual"
-            )
-
-        # 2) Buscar benefícios do tenant (um documento plano por benefício,
-        #    com partner_id; é o formato gravado pelas rotas admin)
-        benefits_docs = await firestore_client.query_documents(
-            "benefits",
-            tenant_id=current_user.tenant,
-            limit=1000,
-            offset=0,
-        )
-
-        logger.info(
-            f"[student/benefits] Documentos de benefícios consultados: {len(benefits_docs)}"
-        )
-
-        # 3) Filtrar benefícios válidos para estudantes e converter para o modelo
-        from src.models.benefit import BenefitFirestoreDTO
-
-        collected: list[BenefitModel] = []
-
-        for doc in benefits_docs:
-            doc_id = doc.get("id")
-            if not doc_id or doc.get("partner_id") not in active_partner_ids:
-                continue
-
-            if doc.get("status") != "active":
-                continue
-
-            if not _audience_includes_students(doc.get("audience")):
-                continue
-
-            # Filtro por categoria, se fornecido
-            if cat and str(doc.get("category") or "").lower() != cat.lower():
-                continue
-
-            try:
-                collected.append(BenefitFirestoreDTO(**doc).to_model(id=doc_id))
-            except Exception as e:
-                logger.error(f"Erro ao converter benefício {doc_id}: {str(e)}")
-
-        # 4) Paginação em memória dos benefícios coletados
-        total = len(collected)
-        paginated = collected[offset : offset + limit]
-
-        # Logs finais do processamento
-        sample = [b.model_dump() for b in paginated[:3]] if paginated else []
-        logger.info(
-            f"[student/benefits] Total coletado={total} | retornando={len(paginated)} | amostra={len(sample)}"
-        )
-        if not paginated:
-            logger.warning(
-                "[student/benefits] Nenhum benefício retornado após filtros (status/audience/categoria/parceiro ativo)."
-            )
-
         return BenefitListResponse(msg="ok", data=paginated)
 
     except Exception as e:
@@ -362,33 +285,26 @@ async def create_validation_code(
     current_user: JWTPayload = Depends(validate_student_role),
 ):
     """
-    Gera um código de validação de 6 dígitos para um parceiro.
+    Gera um código de validação de 6 dígitos (10 minutos) para um parceiro.
     """
+    if not current_user.entity_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "error": {
+                    "code": "MISSING_ENTITY_ID",
+                    "msg": "O token não contém o entity_id do aluno",
+                }
+            },
+        )
     try:
-        # Gerar código de 6 dígitos
-        validation_code = "".join(random.choices(string.digits, k=6))
-        expires_at = datetime.utcnow() + timedelta(minutes=10)
-
-        # Criar objeto ValidationCode
-        code_data = ValidationCode(
+        return await issue_validation_code(
             tenant_id=current_user.tenant,
             partner_id=request.partner_id,
-            student_id=current_user.entity_id,  # Usar entity_id
-            expires=expires_at,
+            student_id=current_user.entity_id,
         )
-
-        # Salvar no Firestore, usando o código como ID do documento
-        await firestore_client.create_document(
-            "validation_codes",
-            code_data.model_dump(mode="json"),
-            doc_id=validation_code,
-        )
-
-        return {
-            "code": validation_code,
-            "expires": expires_at.isoformat(),
-        }
-
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(
             f"Erro ao criar código de validação para o parceiro {request.partner_id}: {str(e)}",
@@ -400,6 +316,43 @@ async def create_validation_code(
                 "error": {
                     "code": "VALIDATION_CODE_CREATION_FAILED",
                     "msg": "Não foi possível gerar o código de validação.",
+                }
+            },
+        ) from e
+
+
+@router.get("/history")
+async def get_student_validation_history(
+    current_user: JWTPayload = Depends(validate_student_role),
+):
+    """
+    Retorna o histórico de códigos de validação usados pelo aluno.
+    """
+    if not current_user.entity_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "error": {
+                    "code": "MISSING_ENTITY_ID",
+                    "msg": "O token não contém o entity_id do aluno",
+                }
+            },
+        )
+    try:
+        return await list_used_codes(
+            tenant_id=current_user.tenant,
+            owner_field="student_id",
+            owner_id=current_user.entity_id,
+        )
+
+    except Exception as e:
+        logger.error(f"Erro ao buscar histórico do aluno: {str(e)}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail={
+                "error": {
+                    "code": "SERVER_ERROR",
+                    "msg": "Erro ao buscar histórico",
                 }
             },
         ) from e
@@ -473,6 +426,17 @@ async def get_student_profile(
 
 
 # Endpoints de Favoritos
+async def _count_student_favorites(tenant_id: str, student_id: str) -> int:
+    """Conta os favoritos do aluno (um documento por favorito em students_fav)."""
+    favorites = await firestore_client.query_documents(
+        "students_fav",
+        tenant_id=tenant_id,
+        filters=[("student_id", "==", student_id)],
+        limit=500,
+    )
+    return len(favorites)
+
+
 @router.get("/fav", response_model=FavoritesResponse)
 async def list_student_favorites(
     current_user: JWTPayload = Depends(validate_student_role),
@@ -491,9 +455,7 @@ async def list_student_favorites(
             limit=100,
         )
 
-        favorite_partner_ids = [
-            item.get("partner_id") for item in fav_result.get("items", [])
-        ]
+        favorite_partner_ids = [item.get("partner_id") for item in fav_result]
 
         favorite_partners: list[PartnerModel] = []
         for pid in favorite_partner_ids:
@@ -502,8 +464,15 @@ async def list_student_favorites(
             partner = await firestore_client.get_document(
                 "partners", pid, tenant_id=current_user.tenant
             )
-            if partner and partner.get("active", False):
+            if not partner or not partner.get("active", False):
+                continue
+            try:
                 favorite_partners.append(PartnerModel(**partner))
+            except Exception as e:
+                # Parceiro com dado inválido não derruba a lista inteira.
+                logger.error(
+                    f"Favorito {pid} ignorado: dados inválidos ({type(e).__name__})"
+                )
 
         return {"data": favorite_partners, "msg": "ok"}
 
@@ -553,13 +522,9 @@ async def add_student_favorite(
             "students_fav", favorite_doc_id, tenant_id=current_user.tenant
         )
         # Calcular contagem atual de favoritos
-        fav_count_result = await firestore_client.query_documents(
-            "students_fav",
-            tenant_id=current_user.tenant,
-            filters=[("student_id", "==", student_id)],
-            limit=1,
+        current_count = await _count_student_favorites(
+            current_user.tenant, student_id
         )
-        current_count = fav_count_result.get("total", 0)
 
         if existing:
             return FavoriteResponse(
@@ -577,17 +542,11 @@ async def add_student_favorite(
         favorite_data["tenant_id"] = current_user.tenant
 
         await firestore_client.create_document(
-            "students_fav", favorite_data, doc_id=favorite_doc_id
+            "students_fav", favorite_doc_id, favorite_data
         )
 
         # Nova contagem após criação
-        new_count_result = await firestore_client.query_documents(
-            "students_fav",
-            tenant_id=current_user.tenant,
-            filters=[("student_id", "==", student_id)],
-            limit=1,
-        )
-        new_count = new_count_result.get("total", current_count + 1)
+        new_count = await _count_student_favorites(current_user.tenant, student_id)
 
         return FavoriteResponse(
             success=True,
@@ -638,13 +597,7 @@ async def remove_student_favorite(
         await firestore_client.delete_document("students_fav", favorite_doc_id)
 
         # Contagem atualizada
-        fav_count_result = await firestore_client.query_documents(
-            "students_fav",
-            tenant_id=current_user.tenant,
-            filters=[("student_id", "==", student_id)],
-            limit=1,
-        )
-        new_count = fav_count_result.get("total", 0)
+        new_count = await _count_student_favorites(current_user.tenant, student_id)
 
         return FavoriteResponse(
             success=True,

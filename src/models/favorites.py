@@ -80,3 +80,38 @@ class StudentPartnerFavorite(BaseModel):
                 "favorited_at": "2024-01-15T10:30:00Z",
             }
         }
+
+
+class EmployeePartnerFavorite(BaseModel):
+    """
+    Modelo para um documento na coleção 'employees_fav'.
+
+    Cada documento representa um parceiro específico que foi favoritado
+    por um funcionário específico (mesmo formato de 'students_fav').
+    """
+
+    employee_id: str = Field(
+        ..., description="ID do funcionário que favoritou o parceiro"
+    )
+    partner_id: str = Field(..., description="ID do parceiro que foi favoritado")
+    favorited_at: datetime = Field(
+        default_factory=lambda: datetime.now(UTC),
+        description="Timestamp de quando o parceiro foi favoritado (UTC)",
+    )
+
+    @field_validator("employee_id")
+    @classmethod
+    def validate_employee_id(cls, v):
+        """Valida o formato do ID do funcionário."""
+        if not v or not v.startswith("EMP"):
+            raise ValueError('ID do funcionário deve começar com "EMP"')
+        return v
+
+    @field_validator("partner_id")
+    @classmethod
+    def validate_partner_id_format(cls, v):
+        """Valida o formato do ID do parceiro."""
+        if not v or not v.startswith("PTN"):
+            raise ValueError('ID do parceiro deve começar com "PTN"')
+        return v
+

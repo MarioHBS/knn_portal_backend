@@ -1,14 +1,13 @@
 """Implementação dos endpoints para o perfil de funcionário (employee)."""
 
-import random
-import string
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
 
 from src.auth import JWTPayload, validate_employee_role
 from src.db import firestore_client, postgres_client, with_circuit_breaker
 from src.models import (
+    EmployeePartnerFavorite,
     FavoriteRequest,
     FavoriteResponse,
     FavoritesResponse,
@@ -16,12 +15,15 @@ from src.models import (
     PartnerDetailResponse,
     PartnerListResponse,
     PartnerModel,
-    ValidationCode,
     ValidationCodeCreationRequest,
 )
+from src.models.benefit import BenefitListResponse
 from src.models.employee import EmployeeFirestoreDTO, EmployeeModel
 from src.utils import logger
+from src.utils.benefits_reader import EMPLOYEE_AUDIENCES, read_benefits
 from src.utils.partners_service import PartnersService
+from src.utils.validation_codes import issue_validation_code
+from src.utils.validation_history import list_used_codes
 
 # Criar router
 router = APIRouter(tags=["employee"])
@@ -121,6 +123,71 @@ async def list_partners(
         ) from e
 
 
+@router.get("/benefits", response_model=BenefitListResponse)
+async def list_benefits(
+    cat: str | None = Query(None, description="Filtro por categoria do benefício"),
+    limit: int = Query(50, ge=1, le=200, description="Número máximo de benefícios"),
+    offset: int = Query(0, ge=0, description="Offset para paginação"),
+    current_user: JWTPayload = employee_dependency,
+):
+    """
+    Lista benefícios disponíveis para funcionários no tenant atual.
+
+    Mesmas regras de `/student/benefits`, com público "employee" ou "all".
+    """
+    try:
+        paginated = await read_benefits(
+            firestore_client,
+            tenant_id=current_user.tenant,
+            accepted_audiences=EMPLOYEE_AUDIENCES,
+            cat=cat,
+            limit=limit,
+            offset=offset,
+            log_prefix="employee/benefits",
+        )
+        return BenefitListResponse(msg="ok", data=paginated)
+
+    except Exception as e:
+        logger.error(
+            f"Erro ao listar benefícios para funcionários: {str(e)}", exc_info=True
+        )
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail={
+                "error": {
+                    "code": "SERVER_ERROR",
+                    "msg": "Erro ao listar benefícios disponíveis",
+                }
+            },
+        ) from e
+
+
+def _employee_entity_id(current_user: JWTPayload) -> str:
+    """Chave dos dados do funcionário: o entity_id do token (nunca o UID do Firebase)."""
+    if not current_user.entity_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "error": {
+                    "code": "MISSING_ENTITY_ID",
+                    "msg": "O token não contém o entity_id do funcionário",
+                }
+            },
+        )
+    return current_user.entity_id
+
+
+async def _count_employee_favorites(tenant_id: str, employee_id: str) -> int:
+    """Conta os favoritos do funcionário (um documento por favorito em employees_fav)."""
+    favorites = await firestore_client.query_documents(
+        "employees_fav",
+        tenant_id=tenant_id,
+        filters=[("employee_id", "==", employee_id)],
+        limit=500,
+    )
+    return len(favorites)
+
+
 @router.get("/me/fav", response_model=FavoritesResponse)
 async def get_employee_favorites(
     current_user: JWTPayload = employee_dependency,
@@ -128,46 +195,34 @@ async def get_employee_favorites(
     """
     Retorna a lista de parceiros favoritos do funcionário.
 
-    Utiliza a nova estrutura de coleções separadas (employees_fav).
+    Coleção utilizada: employees_fav (um documento por favorito).
     """
+    employee_id = _employee_entity_id(current_user)
     try:
-        employee_id = current_user.sub
-
-        # Obter documento de favoritos do funcionário
-        async def get_firestore_favorites():
-            return await firestore_client.get_document("employees_fav", employee_id)
-
-        async def get_postgres_favorites():
-            return await postgres_client.get_document("employees_fav", employee_id)
-
-        favorites_doc = await with_circuit_breaker(
-            get_firestore_favorites, get_postgres_favorites
+        favorites = await firestore_client.query_documents(
+            "employees_fav",
+            tenant_id=current_user.tenant,
+            filters=[("employee_id", "==", employee_id)],
+            limit=100,
         )
 
-        # Se não existe documento de favoritos, retornar lista vazia
-        if not favorites_doc:
-            return {"data": [], "msg": "ok"}
-
-        # Obter lista de IDs dos parceiros favoritos
-        favorite_partner_ids = favorites_doc.get("favorites", [])
-
-        # Obter detalhes dos parceiros favoritos
-        favorite_partners = []
-
-        for partner_id in favorite_partner_ids:
-
-            async def get_firestore_partner(pid=partner_id):
-                return await firestore_client.get_document("partners", pid)
-
-            async def get_postgres_partner(pid=partner_id):
-                return await postgres_client.get_document("partners", pid)
-
-            partner = await with_circuit_breaker(
-                get_firestore_partner, get_postgres_partner
+        favorite_partners: list[PartnerModel] = []
+        for favorite in favorites:
+            partner_id = favorite.get("partner_id")
+            if not partner_id:
+                continue
+            partner = await firestore_client.get_document(
+                "partners", partner_id, tenant_id=current_user.tenant
             )
-
-            if partner and partner.get("active", False):
+            if not partner or not partner.get("active", False):
+                continue
+            try:
                 favorite_partners.append(PartnerModel(**partner))
+            except Exception as e:
+                # Parceiro com dado inválido não derruba a lista inteira.
+                logger.error(
+                    f"Favorito {partner_id} ignorado: dados inválidos ({type(e).__name__})"
+                )
 
         return {"data": favorite_partners, "msg": "ok"}
 
@@ -191,23 +246,14 @@ async def add_employee_favorite(
     """
     Adiciona um parceiro à lista de favoritos do funcionário.
 
-    Utiliza a nova estrutura de coleções separadas (employees_fav).
+    Estrutura: um documento por favorito na coleção employees_fav.
     """
+    employee_id = _employee_entity_id(current_user)
+    partner_id_value = request.partner_id
     try:
-        employee_id = current_user.sub
-        partner_id_value = request.partner_id
-
-        # Verificar se o parceiro existe e está ativo
-        async def get_firestore_partner():
-            return await firestore_client.get_document("partners", partner_id_value)
-
-        async def get_postgres_partner():
-            return await postgres_client.get_document("partners", partner_id_value)
-
-        partner = await with_circuit_breaker(
-            get_firestore_partner, get_postgres_partner
+        partner = await firestore_client.get_document(
+            "partners", partner_id_value, tenant_id=current_user.tenant
         )
-
         if not partner or not partner.get("active", False):
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -216,65 +262,39 @@ async def add_employee_favorite(
                 },
             )
 
-        # Obter documento atual de favoritos
-        async def get_firestore_favorites():
-            return await firestore_client.get_document("employees_fav", employee_id)
-
-        async def get_postgres_favorites():
-            return await postgres_client.get_document("employees_fav", employee_id)
-
-        favorites_doc = await with_circuit_breaker(
-            get_firestore_favorites, get_postgres_favorites
+        favorite_doc_id = f"{employee_id}_{partner_id_value}"
+        existing = await firestore_client.get_document(
+            "employees_fav", favorite_doc_id, tenant_id=current_user.tenant
         )
-
-        current_favorites = []
-        if favorites_doc:
-            current_favorites = favorites_doc.get("favorites", [])
-
-        # Verificar se já é favorito
-        if partner_id_value in current_favorites:
+        if existing:
             return FavoriteResponse(
                 success=True,
                 message="Parceiro já está nos favoritos",
-                favorites_count=len(current_favorites),
+                favorites_count=await _count_employee_favorites(
+                    current_user.tenant, employee_id
+                ),
             )
 
-        # Adicionar aos favoritos
-        current_favorites.append(partner_id_value)
-
-        # Criar ou atualizar documento de favoritos
-        favorites_data = {
-            "id": employee_id,
-            "favorites": current_favorites,
-            "updated_at": datetime.now().isoformat(),
-        }
-
-        if favorites_doc:
-            # Atualizar documento existente
-            await firestore_client.update_document(
-                "employees_fav",
-                employee_id,
-                {
-                    "favorites": current_favorites,
-                    "updated_at": datetime.now().isoformat(),
-                },
-            )
-        else:
-            # Criar novo documento
-            await firestore_client.set_document(
-                "employees_fav", employee_id, favorites_data
-            )
+        favorite_data = EmployeePartnerFavorite(
+            employee_id=employee_id, partner_id=partner_id_value
+        ).model_dump(mode="json")
+        favorite_data["tenant_id"] = current_user.tenant
+        await firestore_client.create_document(
+            "employees_fav", favorite_doc_id, favorite_data
+        )
 
         return FavoriteResponse(
             success=True,
             message="Parceiro adicionado aos favoritos com sucesso",
-            favorites_count=len(current_favorites),
+            favorites_count=await _count_employee_favorites(
+                current_user.tenant, employee_id
+            ),
         )
 
-    except HTTPException as http_exc:
-        raise http_exc
+    except HTTPException:
+        raise
     except Exception as e:
-        logger.error(f"Erro ao adicionar favorito para o funcionário: {str(e)}")
+        logger.error(f"Erro ao adicionar favorito do funcionário: {str(e)}")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail={
@@ -286,39 +306,32 @@ async def add_employee_favorite(
         ) from e
 
 
-@router.post("/validation-codes", response_model=dict)
+@router.post("/validation-codes", status_code=status.HTTP_201_CREATED)
 async def create_validation_code(
     request: ValidationCodeCreationRequest,
     current_user: JWTPayload = Depends(validate_employee_role),
 ):
     """
-    Gera um código de validação de 6 dígitos para um parceiro.
+    Gera um código de validação de 6 dígitos (10 minutos) para um parceiro.
     """
+    if not current_user.entity_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "error": {
+                    "code": "MISSING_ENTITY_ID",
+                    "msg": "O token não contém o entity_id do funcionário",
+                }
+            },
+        )
     try:
-        # Gerar código de 6 dígitos
-        validation_code = "".join(random.choices(string.digits, k=6))
-        expires_at = datetime.utcnow() + timedelta(minutes=10)
-
-        # Criar objeto ValidationCode
-        code_data = ValidationCode(
+        return await issue_validation_code(
             tenant_id=current_user.tenant,
             partner_id=request.partner_id,
-            employee_id=current_user.entity_id,  # Usar entity_id
-            expires=expires_at,
+            employee_id=current_user.entity_id,
         )
-
-        # Salvar no Firestore, usando o código como ID do documento
-        await firestore_client.create_document(
-            "validation_codes",
-            code_data.model_dump(mode="json"),
-            doc_id=validation_code,
-        )
-
-        return {
-            "code": validation_code,
-            "expires": expires_at.isoformat(),
-        }
-
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(
             f"Erro ao criar código de validação para o parceiro {request.partner_id}: {str(e)}",
@@ -335,33 +348,6 @@ async def create_validation_code(
         ) from e
 
 
-@router.get("/me/fav", response_model=FavoritesResponse)
-async def list_favorites(current_user: JWTPayload = Depends(validate_employee_role)):
-    """
-    Gera um código de validação de 6 dígitos para o usuário (funcionário).
-    """
-    try:
-        # Lógica para gerar um código de 6 dígitos
-        import random
-        import string
-
-        code = "".join(random.choices(string.digits, k=6))
-
-        return {"code": code, "expires_in": "5 minutes"}
-
-    except Exception as e:
-        logger.error(f"Erro ao gerar código de validação para o funcionário: {str(e)}")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail={
-                "error": {
-                    "code": "SERVER_ERROR",
-                    "msg": "Erro ao gerar código de validação",
-                }
-            },
-        ) from e
-
-
 @router.delete("/me/fav/{partner_id}", response_model=FavoriteResponse)
 async def remove_employee_favorite(
     partner_id: str = Path(..., description="ID do parceiro"),
@@ -369,24 +355,14 @@ async def remove_employee_favorite(
 ):
     """
     Remove um parceiro da lista de favoritos do funcionário.
-
-    Utiliza a nova estrutura de coleções separadas (employees_fav).
     """
+    employee_id = _employee_entity_id(current_user)
     try:
-        employee_id = current_user.sub
-
-        # Obter documento atual de favoritos
-        async def get_firestore_favorites():
-            return await firestore_client.get_document("employees_fav", employee_id)
-
-        async def get_postgres_favorites():
-            return await postgres_client.get_document("employees_fav", employee_id)
-
-        favorites_doc = await with_circuit_breaker(
-            get_firestore_favorites, get_postgres_favorites
+        favorite_doc_id = f"{employee_id}_{partner_id}"
+        existing = await firestore_client.get_document(
+            "employees_fav", favorite_doc_id, tenant_id=current_user.tenant
         )
-
-        if not favorites_doc:
+        if not existing:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail={
@@ -394,40 +370,20 @@ async def remove_employee_favorite(
                 },
             )
 
-        current_favorites = favorites_doc.get("favorites", [])
-
-        # Verificar se o parceiro está nos favoritos
-        if partner_id not in current_favorites:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail={
-                    "error": {"code": "NOT_FOUND", "msg": "Favorito não encontrado"}
-                },
-            )
-
-        # Remover dos favoritos
-        current_favorites.remove(partner_id)
-
-        # Atualizar documento
-        await firestore_client.update_document(
-            "employees_fav",
-            employee_id,
-            {
-                "favorites": current_favorites,
-                "updated_at": datetime.now().isoformat(),
-            },
-        )
+        await firestore_client.delete_document("employees_fav", favorite_doc_id)
 
         return FavoriteResponse(
             success=True,
             message="Parceiro removido dos favoritos com sucesso",
-            favorites_count=len(current_favorites),
+            favorites_count=await _count_employee_favorites(
+                current_user.tenant, employee_id
+            ),
         )
 
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Erro ao remover favorito: {str(e)}")
+        logger.error(f"Erro ao remover favorito do funcionário: {str(e)}")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail={
@@ -443,81 +399,13 @@ async def get_employee_validation_history(
     """
     Retorna o histórico de códigos de validação usados pelo funcionário.
     """
+    employee_id = _employee_entity_id(current_user)
     try:
-        employee_id = current_user.sub
-
-        # Buscar códigos de validação usados pelo funcionário
-        async def get_firestore_codes():
-            return await firestore_client.query_documents(
-                "validation_codes",
-                tenant_id=current_user.tenant,
-                filters=[
-                    ("employee_id", "==", employee_id),
-                    ("used_at", "!=", None),
-                ],
-                order_by=[("used_at", "desc")],
-                limit=50,
-            )
-
-        async def get_postgres_codes():
-            return await postgres_client.query_documents(
-                "validation_codes",
-                filters=[
-                    ("employee_id", "==", employee_id),
-                    ("used_at", "!=", None),
-                ],
-                order_by=[("used_at", "desc")],
-                limit=50,
-                tenant_id=current_user.tenant,
-            )
-
-        codes_result = await with_circuit_breaker(
-            get_firestore_codes, get_postgres_codes
+        return await list_used_codes(
+            tenant_id=current_user.tenant,
+            owner_field="employee_id",
+            owner_id=employee_id,
         )
-        codes = codes_result.get("items", [])
-
-        # Buscar informações dos parceiros para cada código
-        history = []
-        for code in codes:
-            partner_id = code.get("partner_id")
-
-            # Buscar dados do parceiro
-            async def get_firestore_partner(pid=partner_id):
-                return await firestore_client.get_document(
-                    "partners", pid, tenant_id=current_user.tenant
-                )
-
-            async def get_postgres_partner(pid=partner_id):
-                return await postgres_client.get_document(
-                    "partners", pid, tenant_id=current_user.tenant
-                )
-
-            try:
-                partner_result = await with_circuit_breaker(
-                    get_firestore_partner, get_postgres_partner
-                )
-                partner = partner_result.get("data", {})
-            except Exception:
-                partner = {"name": "Parceiro não encontrado"}
-
-            history.append(
-                {
-                    "code": code.get("code_hash", "***"),
-                    "used_at": code.get("used_at"),
-                    "partner": {
-                        "id": partner_id,
-                        "name": partner.get("name", "Parceiro não encontrado"),
-                    },
-                }
-            )
-
-        return {
-            "data": {
-                "history": history,
-                "total": len(history),
-            },
-            "msg": "ok",
-        }
 
     except Exception as e:
         logger.error(f"Erro ao buscar histórico do funcionário: {str(e)}")
