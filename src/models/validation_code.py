@@ -5,7 +5,7 @@ Módulo de modelos Pydantic para códigos de validação.
 from datetime import datetime
 from uuid import UUID
 
-from pydantic import BaseModel, Field, model_validator, validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from src.utils.business_rules import BusinessRules
 
@@ -68,17 +68,25 @@ class ValidationCodeCreationRequest(BaseModel):
 class ValidationCodeRedeemRequest(BaseModel):
     """
     DTO para a requisição de resgate de um código de validação.
+
+    O ``code`` é o ID do documento em ``validation_codes``, então só aceita 6 dígitos
+    (evita ler um documento arbitrário). O ``cnpj`` é opcional: o frontend não o envia;
+    se vier, a rota o compara com o do parceiro autenticado.
     """
 
-    code: str = Field(..., description="Código de validação de 6 dígitos.")
-    cnpj: str = Field(..., description="CNPJ do parceiro que está resgatando o código.")
+    code: str = Field(
+        ..., pattern=r"^[0-9]{6}$", description="Código de validação de 6 dígitos."
+    )
+    cnpj: str | None = Field(
+        None, description="CNPJ do parceiro que está resgatando o código (opcional)."
+    )
 
-    @validator("cnpj")
+    @field_validator("cnpj")
     @classmethod
-    def validate_cnpj(cls, v):
+    def validate_cnpj(cls, v: str | None) -> str | None:
         """
-        Valida o formato do CNPJ.
+        Valida o formato do CNPJ, quando enviado.
         """
-        if not BusinessRules.validate_cnpj(v):
+        if v is not None and not BusinessRules.validate_cnpj(v):
             raise ValueError("Formato de CNPJ inválido.")
         return v

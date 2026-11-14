@@ -586,3 +586,51 @@ class PartnerFirestoreDTO(BaseModel):
             created_at=self.created_at,
             updated_at=self.updated_at,
         )
+
+
+class PartnerSelfContact(BaseModel):
+    """Contato exibido na tela do próprio parceiro (campos ausentes viram ``None``)."""
+
+    phone: str | None = None
+    whatsapp: str | None = None
+    email: str | None = None
+
+
+class PartnerSelfAddress(BaseModel):
+    """Endereço exibido na tela do próprio parceiro (campos ausentes viram ``None``)."""
+
+    zip: str | None = None
+    street: str | None = None
+    neighborhood: str | None = None
+    city: str | None = None
+    state: str | None = None
+
+
+class PartnerSelfSocialNetworks(BaseModel):
+    """Redes sociais exibidas na tela do próprio parceiro."""
+
+    instagram: str | None = None
+    facebook: str | None = None
+    website: str | None = None
+
+
+class PartnerSelf(BaseModel):
+    """Resposta de ``GET /partner/me``: o parceiro autenticado, lido do seu documento.
+
+    Tolerante de propósito: não reaproveita ``PartnerModel`` (que rejeita dado de dev
+    incompleto, como CEP malformado). Um campo que não existe no documento vira ``None``.
+    """
+
+    id: str
+    trade_name: str | None = None
+    cnpj: str | None = None
+    category: str | None = None
+    logo_url: str | None = None
+    active: bool | None = None
+    contact: PartnerSelfContact = Field(default_factory=PartnerSelfContact)
+    address: PartnerSelfAddress = Field(default_factory=PartnerSelfAddress)
+    social_networks: PartnerSelfSocialNetworks = Field(
+        default_factory=PartnerSelfSocialNetworks
+    )
+    created_at: str | None = None
+    active_benefits_count: int = 0
