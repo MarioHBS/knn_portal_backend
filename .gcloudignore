@@ -1,0 +1,20 @@
+# Arquivos que o `gcloud run deploy --source` NÃO envia ao Cloud Build (stage 010).
+# O Dockerfile só copia `src/` e `requirements.txt`; o resto não precisa sair da máquina.
+# Sem a linha abaixo o gcloud deixaria de usar o .gitignore (que protege credentials/, .env* e .venv).
+#!include:.gitignore
+
+# Um .gcloudignore próprio faz o gcloud deixar de pular o .git por conta própria:
+# o histórico do repositório (com as exportações de data/) NÃO pode ir ao bucket de staging.
+.git
+.idea/
+.vscode/
+.trae/
+.pytest_cache/
+.ruff_cache/
+
+# Dados pessoais de teste versionados (inclui data/backups/) e material que a imagem não usa.
+data/
+docs/
+tests/
+scripts/
+.github/

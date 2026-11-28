@@ -1,3 +1,8 @@
+# ATENÇÃO (stage 010): este script mira o serviço `knn-portal-backend`, que NÃO é o serviço
+# de produção da API (`portal-beneficios-api`). Para implantar a API use
+# `deploy/deploy_cloudrun.ps1` (ou `.sh`) e siga `deploy/README.md`. Mantido só como
+# registro; aposentar o serviço `knn-portal-backend` é decisão futura.
+
 # Deploy para Cloud Run sem Docker - usando buildpacks
 # Script PowerShell para Windows
 

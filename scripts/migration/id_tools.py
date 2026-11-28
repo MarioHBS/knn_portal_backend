@@ -12,7 +12,9 @@ Regras comuns a todos os scripts:
 import base64
 import hashlib
 import json
+import os
 import re
+from collections.abc import Mapping
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -106,6 +108,59 @@ def load_json(text: str) -> Any:
 
 def utc_now() -> datetime:
     return datetime.now(UTC)
+
+
+class DatabaseIdentityError(Exception):
+    """O cliente aberto não é o banco que o script afirma estar escrevendo."""
+
+
+# Valor de FIRESTORE_DATABASES no shell do operador, capturado quando este módulo é
+# importado, ANTES de qualquer import de ``src.*``: o ``src/config.py`` carrega o
+# ``.env`` do repositório (que também define essa variável, com a lista padrão) e
+# depois disso ``os.environ`` já não distingue o shell do ``.env``.
+_SHELL_FIRESTORE_DATABASES = os.environ.get("FIRESTORE_DATABASES")
+
+
+def reject_shell_database_override(environ: Mapping[str, str] | None = None) -> None:
+    """Recusa ``FIRESTORE_DATABASES`` definida no shell do operador.
+
+    ``src/config.py`` lê essa variável e ela troca a lista de bancos; os scripts de
+    escrita só aceitam a configuração que está no código. Sem ``environ`` usa o valor
+    capturado na importação (o ``.env`` do repositório não conta).
+    """
+    value = (
+        _SHELL_FIRESTORE_DATABASES
+        if environ is None
+        else environ.get("FIRESTORE_DATABASES")
+    )
+    if value:
+        raise DatabaseIdentityError(
+            "A variável de ambiente FIRESTORE_DATABASES está definida no shell; "
+            "remova-a antes de rodar um script de escrita em produção."
+        )
+
+
+def check_database_identity(client: Any, expected_name: str) -> None:
+    """Afirma, pelo OBJETO do cliente, o projeto e o banco a que ele aponta.
+
+    ``get_database(nome)`` devolve em silêncio o banco principal quando o nome não
+    está no dicionário de clientes, então o nome pedido não prova nada.
+    """
+    project = getattr(client, "project", None)
+    database = getattr(client, "_database", None)
+    if project != PROJECT or database != expected_name:
+        raise DatabaseIdentityError(
+            f"O cliente aberto aponta para projeto={project!r} banco={database!r}; "
+            f"esperado projeto={PROJECT!r} banco={expected_name!r}."
+        )
+
+
+def check_source_and_target(source: Any, target: Any) -> None:
+    """Fonte ``(default)`` e destino ``knn-benefits``, objetos distintos."""
+    check_database_identity(source, DEV_DATABASE)
+    check_database_identity(target, PRODUCTION_DATABASE)
+    if source is target:
+        raise DatabaseIdentityError("Fonte e destino são o mesmo cliente.")
 
 
 def open_database(name: str) -> Any:
