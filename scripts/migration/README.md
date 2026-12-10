@@ -16,7 +16,8 @@ O projeto Firebase `knn-benefits` é um só para dev e produção. Por isso:
 - o **bucket de Storage** é compartilhado: logos são **copiados** para os nomes
   novos e os nomes antigos **nunca** são apagados por estes scripts;
 - o Firestore tem dois bancos: `(default)` (dev) e `knn-benefits` (produção).
-  Estes scripts só **escrevem** em `(default)`; o `knn-benefits` é apenas lido.
+  Os scripts da stage 005 (abaixo) só **escrevem** em `(default)`. Os da virada de produção
+  (stage 010) escrevem em `knn-benefits` só com `--apply` e as confirmações de cada um.
 
 ## Scripts
 
@@ -58,22 +59,23 @@ e benefícios (a partir de um snapshot de leitura do `knn-benefits`); preserva
 `entity_id`); recalcula os totais de `metadata`. Registros com e-mail ou CNPJ
 repetido no tenant não são semeados e aparecem no relatório (só contagens).
 
-## Plano de virada de produção (a executar na `integracao-real-backend-frontend`)
+## Virada de produção (executada na stage 010, 2026-11-16 a 2026-12-10)
 
-Não executado na stage 005. O código novo **rejeita IDs do esquema antigo**
-(`PartnerModel`, `validate_id_format`), e a produção ainda os tem: o backend novo
-não pode ser implantado contra um banco com IDs legados. Ordem:
+A produção **não** foi repovoada com `reseed_ids.py`: recebeu por cópia o dev já validado.
+Ordem usada, cada escrita com confirmação do responsável:
 
-1. Backup verificado do `knn-benefits` (`backup_firestore.py --database knn-benefits`),
-   listagem do Auth (contagens e claims) e listagem do Storage.
-2. Decidir o tenant dos alunos e funcionários (hoje `knn-dev-tenant` no banco de
-   produção, enquanto parceiros e benefícios usam `knn_ma_sjr_cohatrac`).
-3. Criar na integração uma permissão explícita e separada para o banco de produção
-   no `reseed_ids.py` (hoje ele recusa `knn-benefits` sem exceção), com
-   confirmação nominal do responsável, e rodar `verify_id_integrity.py` até sair
-   limpo.
-4. Copiar os logos para os nomes novos (já previsto no script); apagar os nomes
-   antigos só depois do deploy e da conferência, com confirmação nominal.
-5. Reemitir as claims `entity_id` dos usuários (o `backfill_custom_claims.py` da
-   stage 004 é o ponto de partida) e só então fazer o redeploy do backend junto
-   do frontend novo.
+1. `backup_firestore.py --database knn-benefits` (backup verificado).
+2. Deploy da revisão candidata sem tráfego (`deploy/README.md`) e índices compostos do dev.
+3. `promote_dev_to_production.py` (dry-run, depois `--apply`) e `verify_id_integrity.py`.
+4. `link_auth_claims.py` (liga contas do Auth às entidades por e-mail; `--grant-employee-role`
+   dá o papel a uma conta sem papel).
+5. E2E na candidata, troca de tráfego, preview da Vercel e validação dos quatro perfis.
+6. `promote_courses.py`: os cursos preservados estavam no formato antigo e derrubavam
+   `GET /v1/courses/`.
+
+**Voltar atrás** (dry-run primeiro, depois `--apply`): tráfego para a revisão
+`portal-beneficios-api-00003-zfp` (`deploy/README.md`); `restore_firestore.py --database
+knn-benefits --allow-production --confirm-database knn-benefits --backup
+data/backups/knn-benefits-20261116T142219Z`; `link_auth_claims.py --restore
+data/backups/auth-claims-<data>.json` (dois arquivos, do mais novo para o mais antigo).
+Voltar só o código não devolve os dados.
